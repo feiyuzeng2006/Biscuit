@@ -110,6 +110,8 @@ def make(plan, run, obsolete, options):
     rows = []
     ok = auto = manual = 0
     comparison = run.get('comparison') or {}
+    local = run['runtime'].get('local')
+    history = (local or {}).get('options', {}).get('history')
     for i, (item, row) in enumerate(zip(plan['criteria'], run['rows']), 1):
         kind = item['kind']
         name = show(item['title']) if titles else f'要求 {i:02}'
@@ -130,6 +132,10 @@ def make(plan, run, obsolete, options):
             goal = '验证修复' if item['goal'] == 'fix' else '保持原行为'
             if kind == 'suite':
                 goal += ' · 封存测试 ' + item['pin'][:10]
+                if history and item['path'] in history['tests']:
+                    goal += ' · 只读 Git 历史'
+                    if item['path'] in history['guest']:
+                        goal += ' · 离线虚拟机'
             if targets:
                 name += (
                     '<small><code>'
@@ -172,15 +178,19 @@ def make(plan, run, obsolete, options):
         )
     before, after = run['before'], run['after']
     versions = ' · '.join(escape(v) for v in run['runtime']['versions'].values())
-    local = run['runtime'].get('local')
     if local:
-        versions += f" · 单次 {run['runtime']['seconds']} 秒 · 整轮 {run['runtime']['budget']} 秒"
+        versions += ' · 常规检查' if local.get('guest') else ' ·'
+        versions += f" 单次 {run['runtime']['seconds']} 秒 · 整轮 {run['runtime']['budget']} 秒"
         if local['files']:
             versions += f" · 两版共用 {local['files']} 个只读依赖文件"
         if local.get('verified_modules'):
             versions += f" · 其中 {local['verified_modules']} 个 SDK 模块已逐一核对源码摘要"
         if run['runtime'].get('package_sources'):
             versions += ' · 隔离预编译 Python 依赖'
+        if history:
+            versions += f" · 限定 1 个历史提交，{local['history']['files']} 个只读文件"
+        if local.get('guest'):
+            versions += f" · 所选测试每次重建断网虚拟机，单次上限 {local['guest']['seconds']} 秒"
     hashes = [
         ('旧版提交', before['commit']),
         ('候选版 HEAD', after['commit']),
@@ -193,6 +203,10 @@ def make(plan, run, obsolete, options):
     ]
     if local and local['files']:
         hashes.append(('只读依赖', local['sha']))
+    if history:
+        hashes.append(('只读历史副本', local['history']['sha']))
+    if local and local.get('guest'):
+        hashes.append(('虚拟机环境', local['guest']['sha']))
     if comparison:
         hashes.append(('上次验收记录', comparison['sha']))
     details = ''.join(f'<dt>{key}</dt><dd><code>{escape(value)}</code></dd>' for key, value in hashes)

@@ -237,15 +237,17 @@ window.createBiscuitStudio = (node, actions) => {
       state = { ...state, ...fields };
       render();
     },
-    request(op, data, signal, progress) {
+    request(op, data, signal, progress, runBudget) {
       const ticket = 'desk-' + ++sequence;
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(abort());
         const stop = () => { if (op === 'delivery') actions.send({ op: 'delivery_cancel', ticket }); };
         const cancel = () => { stop(); fail(abort()); };
+        const runTimeout = Number.isSafeInteger(runBudget) && runBudget > 540 && runBudget <= 86400
+          ? (runBudget + 120) * 1000 : 660000;
         const timer = setTimeout(() => { stop(); fail(Error('等待响应超时，请重试。')); },
           data.action === 'login' ? 660000 : op === 'code_map' ? 22000 :
-          op === 'delivery' ? (data.action === 'run' ? 660000 : 90000) : 45000);
+          op === 'delivery' ? (data.action === 'run' ? runTimeout : 90000) : 45000);
         const finish = () => {
           clearTimeout(timer);
           signal?.removeEventListener('abort', cancel);

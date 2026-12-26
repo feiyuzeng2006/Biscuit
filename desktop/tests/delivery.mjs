@@ -419,11 +419,26 @@ try {
   await page.locator('.dv-local summary').click();
   await page.getByLabel('Node.js 依赖目录').fill('node_modules/@local');
   await page.getByLabel(/允许长测试/).check();
+  // Local history is an explicit run input, never a permission granted by an imported standard.
+  const history = page.getByLabel('为指定测试提供只读 Git 历史');
+  await expect(history).not.toBeChecked();
+  await history.check();
+  await page.getByLabel('历史提交哈希').fill(initial.trim());
+  await page.getByLabel('提供哪些顶层文件或目录').fill('duration.mjs');
+  const scope = page.locator('.dv-git-test select').first();
+  await expect(scope).toHaveValue('off');
+  await expect(scope.locator('option[value="guest"]')).toHaveCount(0);
+  await scope.selectOption('git');
   await shot('local-options');
   await act('运行前核对');
   await visible('两版共用 1 个只读依赖文件');
+  await expect(page.locator('.dv-git-summary')).toContainText('只读 Git 历史 · 1 个文件，3 个对象');
   await visible('单次 90 秒，整轮 540 秒');
   await act('返回');
+  await page.locator('.dv-local summary').click();
+  await expect(scope).toHaveValue('git');
+  await history.uncheck();
+  await expect(page.getByLabel('历史提交哈希')).toHaveCount(0);
   await run('运行前核对');
   await expect(page.locator('.dv-verdict')).toContainText('待人工确认');
   await expect(page.locator('.dv-local summary')).toContainText('已选项目依赖');

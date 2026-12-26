@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -35,6 +36,7 @@ EXTENDED_TOTAL = 540
 LIMIT = 256 * 1024
 CACHE_LIMIT = 128 * 1024 * 1024
 BIN = {
+    'git': '/usr/bin/git',
     'python': '/usr/bin/python3',
     'node': '/usr/bin/node',
     'bwrap': '/usr/bin/bwrap',
@@ -46,6 +48,8 @@ PROBLEMS = {
     'module': '找不到项目内的模块',
     'interface': '模块未提供所需接口',
     'metadata': 'Git 查询失败，隔离副本不含仓库历史',
+    'history': 'Git 查询失败，请核对只读提交和所选历史路径',
+    'machine': '未取得离线虚拟机的完整运行结果',
     'sandbox': '用例失败且尝试启动内层隔离',
     'resource': '隔离环境的文件或资源上限不足',
     'target': '未找到文件或函数',
@@ -211,12 +215,19 @@ def _compiler():
 
 def environment(items, interrupt, local=None):
     check(sys.platform == 'linux', '隔离运行需要 Linux、bubblewrap 和 prlimit。')
-    tools = sorted({'bwrap', 'prlimit'} | {r['engine'] for r in items if r['kind'] != 'manual'})
+    required = {'bwrap', 'prlimit'}
+    if local and local.history:
+        required.add('git')
+    tools = sorted(required | {r['engine'] for r in items if r['kind'] != 'manual'})
     for tool in tools:
         path = BIN[tool]
         for command in (tool, path, os.path.basename(path)):
             check(permissions.verdict('bash', {'command': command}) != 'deny', '权限设置禁止启动验收工具。')
     commands = [_arguments(name, local) for name in tools if name in ('python', 'node')]
+    if local and local.guest:
+        from . import offline_vm
+
+        commands.extend(offline_vm.launchers())
     packages = _package_sources(local)
     if packages:
         commands.insert(0, _compiler())
@@ -251,6 +262,16 @@ def environment(items, interrupt, local=None):
     extended = local and local.extended
     seconds = EXTENDED_CHECK if extended else PER_CHECK
     budget = EXTENDED_TOTAL if extended else TOTAL
+    if local and local.guest:
+        # Prove that nested isolation is available without running the project.
+        try:
+            ready = local.guest.run(b'', None, None, 20, interrupt)
+        except (OSError, OutputLimit, ValueError):
+            ready = None
+        check(ready == b'ready', '离线虚拟机预检未通过，请检查 KVM 和内层隔离。')
+        selected = local.history.options['guest']
+        checks = sum(r.get('path') in selected for r in items if r['kind'] == 'suite')
+        budget += checks * REPEATS * 2 * local.guest.summary['seconds']
     inputs = local.summary() if local else None
     schema = [
         'delivery',
@@ -376,7 +397,7 @@ def _observed(item, raw):
     return result
 
 
-def _once(item, cmd, seconds, interrupt, local=None, shared=()):
+def _once(item, cmd, seconds, interrupt, local=None, shared=(), *, machine=None):
     args = {'kind': item['kind'], 'path': item['path']}
     if item['kind'] == 'example':
         args.update(symbol=item['symbol'], args=parse_json(item['args'], '参数'))
@@ -386,9 +407,13 @@ def _once(item, cmd, seconds, interrupt, local=None, shared=()):
     start = time.monotonic()
     exit_code = None
     try:
-        exit_code, raw = invoke(
-            cmd, data=encode(args), env=ENV, interrupt=interrupt, timeout=seconds, limit=LIMIT
-        )
+        if machine is not None:
+            raw = local.guest.run(encode(args), *machine, seconds, interrupt)
+            exit_code = 0
+        else:
+            exit_code, raw = invoke(
+                cmd, data=encode(args), env=ENV, interrupt=interrupt, timeout=seconds, limit=LIMIT
+            )
         if exit_code != 0:
             result = {'state': 'blocked', 'problem': 'exit'}
         else:
@@ -400,7 +425,10 @@ def _once(item, cmd, seconds, interrupt, local=None, shared=()):
     except (OSError, ValueError, KeyError, TypeError, ReviewError) as exc:
         if isinstance(exc, Cancelled):
             raise
-        result = {'state': 'blocked', 'problem': 'incomplete'}
+        result = {'state': 'blocked', 'problem': 'machine' if machine is not None else 'incomplete'}
+    if (result.get('problem') == 'metadata' and item['kind'] == 'suite' and local
+            and local.history and item['path'] in local.history.options['tests']):
+        result['problem'] = 'history'
     return dict(result, ms=round((time.monotonic() - start) * 1000), exit=exit_code)
 
 
@@ -519,7 +547,9 @@ def execute(plan, old, new, progress, interrupt, runtime, local=None):
     total = sum(r['kind'] != 'manual' for r in cases) * REPEATS * 2
     done = 0
     rows = []
+    history = local.history if local else None
     deadline = time.monotonic() + runtime['budget']
+    regular_deadline = time.monotonic() + EXTENDED_TOTAL if local and local.guest else deadline
     try:
         with tempfile.TemporaryDirectory(prefix='biscuit-accept-', dir='/tmp') as location:
             folder = Path(location)
@@ -527,19 +557,30 @@ def execute(plan, old, new, progress, interrupt, runtime, local=None):
             adapter.mkdir(mode=0o700)
             _prepare_adapter(adapter, local, runtime, interrupt)
             commands = {}
+            history_commands = {}
             for side, source in (('before', old), ('after', new)):
                 source.materialize(folder / side, pinned, interrupt)
                 commands[side] = _bounds(folder / side, adapter, local)
+                if history:
+                    # Only link files between our private, read-only snapshots.
+                    # Unselected jobs must not even see a .git mount point.
+                    dest = folder / (side + '-history')
+                    shutil.copytree(folder / side, dest, copy_function=os.link)
+                    history.materialize(dest, interrupt)
+                    history_commands[side] = _bounds(dest, adapter, local)
             for item in cases:
                 interrupt()
                 if item['kind'] == 'manual':
                     rows.append({'key': item['key'], 'state': 'pending'})
                     continue
                 trials = {side: [] for side in commands}
+                scoped = history and item['kind'] == 'suite' and item['path'] in history.options['tests']
+                guest = scoped and item['path'] in history.options['guest']
+                selected = history_commands if scoped else commands
                 for iteration in range(REPEATS):
-                    for side, cmd in commands.items():
+                    for side, cmd in selected.items():
                         interrupt()
-                        remaining = deadline - time.monotonic()
+                        remaining = (deadline if guest else min(deadline, regular_deadline)) - time.monotonic()
                         if remaining <= 0:
                             break
                         progress(
@@ -551,9 +592,15 @@ def execute(plan, old, new, progress, interrupt, runtime, local=None):
                                 'total': total,
                             }
                         )
-                        trials[side].append(
-                            _once(item, cmd, min(runtime['seconds'], remaining), interrupt, local, shared)
-                        )
+                        if guest:
+                            started = time.monotonic()
+                            seconds = min(local.guest.summary['seconds'], remaining)
+                            trial = _once(item, cmd, seconds, interrupt, local, shared,
+                                          machine=(folder / (side + '-history'), adapter))
+                            regular_deadline += time.monotonic() - started
+                        else:
+                            trial = _once(item, cmd, min(runtime['seconds'], remaining), interrupt, local, shared)
+                        trials[side].append(trial)
                         done += 1
                 left = _combine(trials['before'])
                 right = _combine(trials['after'])

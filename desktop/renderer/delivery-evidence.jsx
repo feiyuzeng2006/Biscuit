@@ -357,7 +357,7 @@ export function Confirm({ preview, lock, run, excerpt, busy, progress, stop, sto
               <strong>临时只读副本 · 断网运行</strong>
               <p>执行下面列出的项目函数和测试，两个版本各运行 {runtime.repeats} 轮。请仅运行可信的项目代码。</p>
               <small>
-                {Object.values(runtime.versions).join('　·　')}　·　单次 {runtime.seconds} 秒，整轮 {runtime.budget} 秒
+                {Object.values(runtime.versions).join('　·　')}　·　{runtime.local?.guest && '常规检查'}单次 {runtime.seconds} 秒，整轮 {runtime.budget} 秒
               </small>
               <LocalSummary runtime={runtime} />
               <details className="dv-command">
@@ -532,8 +532,10 @@ const reviewAdvice = {
   dependency: '核对两版所需模块。在「本机运行选项」中指定可信的项目依赖，或在项目原有环境中复核。',
   module: '核对该版本是否包含测试引用的本地模块，以及相对路径是否正确。',
   interface: '核对该版本的导出及函数名称。缺失接口无法证明原有行为已修复。',
-  metadata: '这项检查可能依赖 Git 历史或索引。请在原项目的受信环境中复核。',
-  sandbox: '该用例尝试再次创建隔离环境，请在支持这一操作的项目环境中单独复核。',
+  metadata: '请核对测试读取的提交。在「本机运行选项」中可只为指定测试提供一个只读历史版本。',
+  history: '核对完整提交哈希和所选的顶层路径。副本只有该提交，不能回溯其他版本。',
+  sandbox: '用例尝试启动内层隔离。依赖历史的 Python 测试可在「本机运行选项」里选用离线虚拟机。',
+  machine: '请核对 KVM 权限、系统内核和 QEMU。没有改用本机直接执行。',
   resource: '可在「本机运行选项」中允许长测试。如仍超出资源上限，请在项目原有环境中复核。',
   timeout: '可在「本机运行选项」中允许长测试，或在原项目中定位耗时的用例。',
   budget: '将检查拆为几份标准，或在「本机运行选项」中允许长测试。',
@@ -623,6 +625,7 @@ function Timeline({ view, open, busy }) {
 function LocalSummary({ runtime }) {
   const input = runtime.local;
   if (!input) return null;
+  const history = input.options.history;
   return (
     <div className="dv-local-summary">
       {input.options.extended && <small>延长时限，单个文件最大 128 MiB，文件描述符上限 512。</small>}
@@ -636,7 +639,82 @@ function LocalSummary({ runtime }) {
         </small>
       )}
       {runtime.package_sources > 0 && <small>在隔离区预编译 Python 依赖，缓存仅用于本次验收。</small>}
+      {history && (
+        <div className="dv-git-summary">
+          <strong>只读 Git 历史 · {input.history.files} 个文件，{input.history.objects} 个对象</strong>
+          <code>{history.commit}</code>
+          <span>顶层路径　{history.roots.join('、')}</span>
+          <small>只提供这一条提交。所选测试也能读取作者、提交说明及根目录名称，不会获得原仓库配置或其他提交内容。</small>
+          {history.tests.map((path) => (
+            <code key={path}>{history.guest.includes(path) ? '离线虚拟机' : '常规隔离'}　{path}</code>
+          ))}
+          <small>历史副本摘要　<code title={input.history.sha}>{prefix(input.history.sha)}</code></small>
+          {input.guest && (
+            <small>
+              每次启动独立的断网虚拟机，单次最多 {input.guest.seconds} 秒。内核 {input.guest.kernel}　
+              环境摘要 <code title={input.guest.sha}>{prefix(input.guest.sha)}</code>
+            </small>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function HistoryOptions({ criteria, local, set, busy }) {
+  const suites = new Map(criteria.filter((item) => item.kind === 'suite').map((item) => [item.path, item.engine]));
+  if (!suites.size) return null;
+  const h = local.history;
+  function assign(path, mode) {
+    const tests = h.tests.filter((p) => p !== path);
+    const guest = h.guest.filter((p) => p !== path);
+    if (mode !== 'off') tests.push(path);
+    if (mode === 'guest') guest.push(path);
+    set('history', { ...h, tests, guest });
+  }
+  return (
+    <>
+      <label className="dv-extended">
+        <input type="checkbox" checked={!!h} disabled={busy} onChange={(e) =>
+          set('history', e.target.checked && { commit: '', roots: [], tests: [], guest: [] })} />
+        为指定测试提供只读 Git 历史
+      </label>
+      {h && (
+        <div className="dv-git-options">
+          <p>两版共用一个本地历史提交。这个选项不会修改验收基线，也不会联网获取历史。</p>
+          <label>
+            历史提交哈希
+            <input className="mono" value={h.commit} disabled={busy} spellCheck={false} autoComplete="off"
+              placeholder="完整的 40 或 64 位提交哈希"
+              onChange={(e) => set('history', { ...h, commit: e.target.value.trim().toLowerCase() })} />
+          </label>
+          <label>
+            提供哪些顶层文件或目录
+            <textarea className="mono" rows={3} disabled={busy} value={h.roots.join('\n')} spellCheck={false}
+              onChange={(e) => set('history', { ...h, roots: e.target.value.split('\n') })}
+              placeholder="每行一个名称，最多 16 项" />
+          </label>
+          <small>所选文件、提交作者和说明、根目录名称对指定测试可见。原仓库配置、钩子和其他提交不会复制。</small>
+          {Array.from(suites, ([path, engine]) => (
+            <label key={path} className="dv-git-test">
+              <code>{path}</code>
+              <select disabled={busy} value={h.guest.includes(path) ? 'guest' : h.tests.includes(path) ? 'git' : 'off'}
+                onChange={(e) => assign(path, e.target.value)}>
+                <option value="off">不提供历史</option>
+                <option value="git">只读历史</option>
+                {engine === 'python' && <option value="guest" disabled={!local.extended}>历史 + 离线虚拟机</option>}
+              </select>
+            </label>
+          ))}
+          {Array.from(suites.values()).includes('python') && (
+            <small>
+              需要内层沙箱的 Python 测试可先允许长测试，再选用虚拟机。需要 Linux x86-64、KVM、QEMU 和本机内核。
+              每次独立启动，分配 2 GiB 内存，单次最多 15 分钟。取消虚拟机后可关闭长测试。
+            </small>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -653,8 +731,9 @@ function RunOptions({ criteria, local, setLocal, busy }) {
       <summary>
         <ChevronDown size={14} /> 本机运行选项
         <small>
-          {local.python || local.node ? '已选项目依赖' : '默认隔离环境'}
-          {local.extended ? ' · 单次 90 秒' : ' · 单次 6 秒'}
+          {local.python || local.node ? '已选项目依赖' : local.history ? '本机隔离' : '默认隔离环境'}
+          {local.history && ' · 只读历史 ' + local.history.tests.length + ' 份'}
+          {local.history?.guest.length ? ' · 含离线虚拟机' : local.extended ? ' · 单次 90 秒' : ' · 单次 6 秒'}
         </small>
       </summary>
       <div>
@@ -676,12 +755,13 @@ function RunOptions({ criteria, local, setLocal, busy }) {
         <small>仅选可信的包目录，合计最多 128 MiB。不会激活虚拟环境或执行安装脚本。</small>
         {local.python && <small>文件名涉及凭据的 SDK 源码须与内置清单逐字节匹配。拒绝读取的路径仍会排除。</small>}
         <label className="dv-extended">
-          <input type="checkbox" checked={!!local.extended} disabled={busy}
+          <input type="checkbox" checked={!!local.extended} disabled={busy || !!local.history?.guest.length}
             onChange={(e) => set('extended', e.target.checked)} />
-          允许长测试　单次 90 秒，整轮 9 分钟
+          允许长测试　常规隔离单次 90 秒，合计 9 分钟
         </label>
         <small>同时提高 CPU、单文件和打开文件数上限，仍断网运行，可随时停止。</small>
         {local.extended && local.python && <small>选中的 Python 包会在隔离区临时预编译，验收结束后清除。</small>}
+        <HistoryOptions criteria={criteria} local={local} set={set} busy={busy} />
       </div>
     </details>
   );
@@ -814,7 +894,7 @@ export function Evidence({ view, open, revise, prepare, manual, report, share, b
                 </dd>
                 <dt>运行环境</dt>
                 <dd>
-                  {Object.values(run.runtime.versions).join('　·　')}　·　单次 {run.runtime.seconds} 秒
+                  {Object.values(run.runtime.versions).join('　·　')}　·　{run.runtime.local?.guest && '常规检查'}单次 {run.runtime.seconds} 秒
                   <LocalSummary runtime={run.runtime} />
                 </dd>
                 <dt>候选版范围</dt>

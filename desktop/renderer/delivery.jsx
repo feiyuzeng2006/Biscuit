@@ -264,7 +264,10 @@ export function Delivery({ Sheet, api, workspace, needDesk, status, close }) {
     setBusy(action);
     setNotice('');
     try {
-      const result = await api.request('delivery', { ...fields, action }, controller.signal, setProgress);
+      // Only a reviewed run may extend the UI wait. Do not send a client
+      // timeout to the executor or take one from an imported standard.
+      const budget = action === 'run' ? preview?.capture?.runtime?.budget : undefined;
+      const result = await api.request('delivery', { ...fields, action }, controller.signal, setProgress, budget);
       if (controller.signal.aborted) return;
       if (result.error || !result.data) throw Error(result.error || '没有收到完整的验收记录。');
       return result.data;
@@ -374,7 +377,12 @@ export function Delivery({ Sheet, api, workspace, needDesk, status, close }) {
     } else setPage('edit');
   }
   async function prepare() {
-    const data = await request('prepare', { id: view.entry.id, version: view.entry.current, local });
+    const options = { ...local };
+    if (local.history) {
+      const roots = local.history.roots.map((p) => p.trim()).filter(Boolean);
+      options.history = { ...local.history, roots, commit: local.history.commit.trim() };
+    }
+    const data = await request('prepare', { id: view.entry.id, version: view.entry.current, local: options });
     if (data) {
       setPreview(data);
       setPage('prepare');

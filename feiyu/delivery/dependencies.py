@@ -10,6 +10,8 @@ from pathlib import PurePosixPath
 from .. import verification
 from . import public_modules
 from .common import ReviewError, check, digest, relative
+from .history import History
+from .history import capture as capture_history
 from .repository import PRIVATE, Entry, Snapshot
 
 MAX_BYTES = 128 * 1024 * 1024
@@ -24,19 +26,26 @@ class LocalInputs:
     options: dict
     packages: Snapshot
     verified_modules: int = 0
+    history: History | None = None
+    guest: object = None
 
     @property
     def extended(self):
         return self.options.get('extended', False)
 
     def summary(self):
-        return {
+        result = {
             'options': self.options,
             'sha': self.packages.hash,
             'files': len(self.packages.files),
             'bytes': sum(len(f.data) for f in self.packages.files.values()),
             'verified_modules': self.verified_modules,
         }
+        if self.history:
+            result['history'] = self.history.summary
+        if self.guest:
+            result['guest'] = self.guest.summary
+        return result
 
 
 def _target(engine, directory):
@@ -98,9 +107,17 @@ def capture(repo, requested, items, old, new):
     """Copy only regular package files. No activation, .pth processing, installation or host bind."""
     if requested is None or requested == {}:
         return None
-    check(type(requested) is dict and requested.keys() <= {'extended', 'python', 'node'}, '未知的运行选项。')
+    check(type(requested) is dict and requested.keys() <= {'extended', 'python', 'node', 'history'}, '未知的运行选项。')
     check(type(requested.get('extended', False)) is bool, '请检查运行时限。')
     options = {'extended': True} if requested.get('extended') else {}
+    revision = guest = None
+    if 'history' in requested:
+        revision = capture_history(repo, requested['history'], items, bool(options))
+        options['history'] = revision.options
+        if revision.options['guest']:
+            from . import offline_vm
+
+            guest = offline_vm.capture(repo)
     entries = {}
     size = scanned = verified = 0
     deadline = time.monotonic() + MAX_SECONDS
@@ -170,4 +187,4 @@ def capture(repo, requested, items, old, new):
             entries.update(extra)
         check(len(entries) > start, '所选目录没有可读取的包文件。')
         options[engine] = directory
-    return LocalInputs(options, Snapshot('', entries, 0), verified) if options else None
+    return LocalInputs(options, Snapshot('', entries, 0), verified, revision, guest) if options else None
