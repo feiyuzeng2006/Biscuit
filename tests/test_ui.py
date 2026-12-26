@@ -59,8 +59,10 @@ class TestClip(Colored):
         self.assertTrue(ui.clip("abcdefghij", 5).endswith("…"))
 
     def test_极小的上限不崩(self):
-        for limit in (0, 1, 2):
-            ui.clip("你好世界", limit)
+        # 0 和 1 保留原文。两格放不下一个汉字加省略号。
+        self.assertEqual(ui.clip("你好世界", 0), "你好世界")
+        self.assertEqual(ui.clip("你好世界", 1), "你好世界")
+        self.assertEqual(ui.clip("你好世界", 2), "…")
 
 
 class TestTokens(unittest.TestCase):
@@ -302,7 +304,10 @@ class TestToolProgress(unittest.TestCase):
         self.assertNotIn("\n", out)
 
     def test_坏转义不崩(self):
-        ui.tool_progress("write_file", '{"path": "a\\uZZZZ", "content": "')
+        out = ui.tool_progress("write_file", '{"path": "a\\uZZZZ", "content": "')
+        self.assertIn(ui.tool_label("write_file"), out)
+        self.assertIn("a\\uZZZZ", out)
+        self.assertNotIn("\n", out)
 
 
 class TestStreamStatus(unittest.TestCase):

@@ -245,10 +245,16 @@ class Ledger:
 
     def invalidate(self):
         self.epoch += 1
+        changed = []
         for r in self.records:
+            if r.get('validity') == 'stale':
+                continue
+            changed.append(r)
             r['validity'] = 'stale'
             r['reason'] = 'known potential write or configuration change'
-        self._invalidated('known potential write or configuration change')
+        # Epoch changes are still reported for every potential write, but
+        # stale evidence does not become stale a second time.
+        self._invalidated('known potential write or configuration change', changed)
 
     def _invalidated(self, reason, records=None):
         if self.emit is not None:

@@ -7,6 +7,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { SHA256 } from './updates.mjs';
 
 const exec = promisify(execFile);
 export function installTarget({ packaged, platform, executable, env, current, home = os.homedir() }) {
@@ -30,27 +31,58 @@ export function installTarget({ packaged, platform, executable, env, current, ho
   return null;
 }
 
-export async function downloadPackage(release, file, request, progress) {
+class PackageIntegrityError extends Error {}
+
+export async function downloadPackage(release, file, request, progress, {
+  connectMs = 5_000, officialConnectMs = 10_000, idleMs = 12_000, totalMs = 15 * 60_000,
+} = {}) {
   if (
-    !release.digest ||
-    !/^sha256:[0-9a-f]{64}$/.test(release.digest) ||
+    typeof release.digest !== 'string' ||
+    !SHA256.test(release.digest) ||
     !Number.isSafeInteger(release.size) ||
     release.size <= 0 ||
     release.size > 1024 ** 3
   )
     throw Error('安装包缺少有效的校验信息');
-  const response = await request(release.downloadUrl, {
-    credentials: 'omit',
-    signal: AbortSignal.timeout(15 * 60_000),
-  });
-  if (!response.ok || !response.body) throw Error('下载安装包失败，请重试');
+  const directory = await fs.mkdtemp(path.join(path.dirname(file), '.download-'));
+  const partial = path.join(directory, 'package');
+  let integrityError;
+  try {
+    const sources = release.downloadUrls ?? [release.downloadUrl];
+    for (const [index, url] of sources.entries()) {
+      if (index) progress(0);
+      try {
+        await downloadSource(release, url, partial, request, progress, {
+          connectMs: url === release.downloadUrl ? officialConnectMs : connectMs, idleMs, totalMs,
+        });
+      } catch (error) {
+        if (error instanceof PackageIntegrityError) integrityError = error;
+        await fs.rm(partial, { force: true });
+        continue;
+      }
+      await fs.link(partial, file);
+      return;
+    }
+    throw integrityError ?? Error('下载源暂时无法连接或传输中断，请稍后重试');
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function downloadSource(release, url, file, request, progress, { connectMs, idleMs, totalMs }) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const connect = setTimeout(abort, connectMs);
+  const total = setTimeout(abort, totalMs);
+  let idle;
   const hash = createHash('sha256');
   let received = 0,
     lastPercent = -1;
   const verify = new Transform({
     transform(chunk, encoding, done) {
+      idle.refresh();
       received += chunk.length;
-      if (received > release.size) return done(Error('安装包大小不符'));
+      if (received > release.size) return done(new PackageIntegrityError('安装包大小不符，校验失败'));
       hash.update(chunk);
       const percent = Math.min(99, Math.floor((received / release.size) * 100));
       if (percent !== lastPercent) {
@@ -60,13 +92,27 @@ export async function downloadPackage(release, file, request, progress) {
       done(null, chunk);
     },
   });
-  await pipeline(
-    Readable.fromWeb(response.body),
-    verify,
-    createWriteStream(file, { flags: 'wx', mode: 0o600 }),
-  );
-  if (received !== release.size || 'sha256:' + hash.digest('hex') !== release.digest)
-    throw Error('安装包校验失败，请重新下载');
+  try {
+    const response = await request(url, { credentials: 'omit', signal: controller.signal });
+    clearTimeout(connect);
+    if (!response.ok || !response.body || (response.url && !response.url.startsWith('https://'))) {
+      await response.body?.cancel();
+      throw Error('下载源没有返回 HTTPS 安装包');
+    }
+    idle = setTimeout(abort, idleMs);
+    await pipeline(
+      Readable.fromWeb(response.body),
+      verify,
+      createWriteStream(file, { flags: 'wx', mode: 0o600 }),
+      { signal: controller.signal },
+    );
+    if (received !== release.size || 'sha256:' + hash.digest('hex') !== release.digest)
+      throw new PackageIntegrityError('安装包 SHA256 或大小校验失败，请重新下载');
+  } finally {
+    clearTimeout(connect);
+    clearTimeout(total);
+    clearTimeout(idle);
+  }
 }
 
 async function launch(file, args = [], env = process.env) {
@@ -92,7 +138,7 @@ export async function installPackage(target, file, digest, resources, args, star
     return;
   }
   if (target.kind === 'extracted') {
-    await exec('/bin/bash', [path.join(resources, 'get.sh'), file], {
+    await exec('/bin/bash', [path.join(resources, 'get.sh'), file, digest], {
       env: { ...process.env, FEIYU_NO_MODIFY_PATH: '1' },
     });
     await start(target.file, args);

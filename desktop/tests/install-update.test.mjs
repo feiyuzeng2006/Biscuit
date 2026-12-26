@@ -8,6 +8,9 @@ import { installTarget, downloadPackage, installPackage } from '../electron/inst
 
 const data = Buffer.from('new package');
 const digest = 'sha256:' + createHash('sha256').update(data).digest('hex');
+const mirror = 'https://mirror.example/desktop-v1.0.0/package';
+const official = 'https://github.com/example/biscuit/releases/download/desktop-v1.0.0/package';
+const release = { size: data.length, digest, downloadUrl: official, downloadUrls: [mirror, official] };
 async function temp(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'biscuit-update-test-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -38,6 +41,54 @@ test('release bytes must match both digest and length before installation', asyn
   );
   assert.deepEqual(progress, [99]);
 });
+
+test('verified primary mirror completes without contacting GitHub', async t => {
+  const dir = await temp(t);
+  const file = path.join(dir, 'verified');
+  const calls = [];
+  await downloadPackage(release, file, async (url, options) => {
+    calls.push(url);
+    assert.equal(options.credentials, 'omit');
+    return new Response(data);
+  }, () => {});
+  assert.deepEqual(calls, [mirror]);
+  assert.deepEqual(await fs.readFile(file), data);
+  assert.deepEqual(await fs.readdir(dir), ['verified']);
+});
+
+test('a primary mirror connection timeout or stalled body falls back to GitHub', async t => {
+  const dir = await temp(t);
+  for (const stalls of ['connect', 'body']) {
+    const file = path.join(dir, stalls);
+    const calls = [];
+    await downloadPackage(release, file, async (url, { signal }) => {
+      calls.push(url);
+      if (url === official) return new Response(data);
+      if (stalls === 'body') return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(data.subarray(0, 1)); },
+      }));
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }, () => {}, { connectMs: 20, idleMs: 100 });
+    assert.deepEqual(calls, [mirror, official]);
+    assert.deepEqual(await fs.readFile(file), data);
+  }
+});
+
+test('mirror bytes with the wrong SHA256 cannot be installed', async t => {
+  const dir = await temp(t);
+  const file = path.join(dir, 'verified');
+  const bad = Buffer.alloc(data.length, 1);
+  const calls = [];
+  await assert.rejects(downloadPackage(release, file, async url => {
+    calls.push(url);
+    return url === mirror ? new Response(bad) : new Response(null, { status: 503 });
+  }, () => {}), /SHA256/);
+  assert.deepEqual(calls, [mirror, official]);
+  assert.deepEqual(await fs.readdir(dir), []);
+  await downloadPackage(release, file, async url => new Response(url === mirror ? bad : data), () => {});
+  assert.deepEqual(await fs.readFile(file), data);
+});
+
 test(
   'AppImage preserves a shortcut target and restores the old file if launching fails',
   { skip: process.platform === 'win32' },
@@ -102,9 +153,12 @@ test('restart executes the replacement at the existing path', { skip: process.pl
   await fs.writeFile(downloaded, script);
   const sha = 'sha256:' + createHash('sha256').update(script).digest('hex');
   await installPackage({ kind: 'appimage', file: original }, downloaded, sha, dir, [marker]);
+  let launched;
   for (let attempt = 0; attempt < 100; attempt++) {
-    if ((await fs.readFile(marker,'utf8').catch(()=>'')) === 'new version') return;
-    await new Promise(resolve=>setTimeout(resolve,20));
+    launched = await fs.readFile(marker, 'utf8').catch(() => '');
+    if (launched === 'new version') break;
+    await new Promise(resolve => setTimeout(resolve, 20));
   }
-  assert.fail('replacement did not start');
+  assert.equal(launched, 'new version', 'replacement did not start');
+  assert.deepEqual(await fs.readFile(original), script);
 });

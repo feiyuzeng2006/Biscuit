@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 
 // Exercise the real renderer; intercept send before entering any fake credential.
 export async function checkModelForm(page) {
-  const passed = await page.evaluate(() => {
-    const original = { send, models, editing };
+  const passed = await page.evaluate(async () => {
+    const original = { send, models, editing, savingModel };
     const sent = [];
     const passed = [];
     const check = (ok, name) => { if (!ok) throw new Error(name); passed.push(name); };
@@ -50,6 +50,18 @@ export async function checkModelForm(page) {
       response(current.ticket);
       check(got.key.value === '' && form.modelForm.picks.hidden && !form.modelForm.picks.textContent, 'URL change clears key and rejects old response');
 
+      models = { rows: Array.from({ length: 9 }, (_, index) => ({
+        name: `模型 ${index}`, model: `model-${index}`, has_key: true,
+      })) };
+      openModels(true);
+      type(menu.box, '模型 1');
+      const before = sent.length;
+      menu.box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+      check(modelsOpen() && sent.length === before, 'IME confirmation does not choose a model');
+      check(menu.list.querySelector('#' + menu.box.getAttribute('aria-activedescendant'))?.getAttribute('role') === 'option',
+        'active model selection resolves to an option');
+      openModels(false);
+
       for (const change of ['kind', 'key', 'new-form', 'cancel', 'save', 'programmatic-url']) {
         form = mount(); got = form.modelForm.got;
         type(got.base_url, 'https://example.test/v1');
@@ -68,12 +80,25 @@ export async function checkModelForm(page) {
         response(ticket);
         check(form.modelForm.picks.hidden && !form.modelForm.picks.textContent, `${change} rejects stale response`);
       }
+      const pending = mount();
+      const fields = pending.modelForm.got;
+      type(fields.model, 'unsaved-model');
+      type(fields.key, 'synthetic-unsaved-key');
+      send = (message, onError) => {
+        if (message.op === 'key') queueMicrotask(() => onError(new Error('fixture refused')));
+        return true;
+      };
+      button(pending, '保存').click();
+      await Promise.resolve();
+      check(fields.model.value === 'unsaved-model' && fields.key.value === 'synthetic-unsaved-key'
+        && !button(pending, '保存').disabled && pending.querySelector('[role="alert"]').textContent === 'fixture refused',
+      'IPC failure preserves unsaved fields and restores the Save action');
       return passed;
     } finally {
-      send = original.send; models = original.models; editing = original.editing;
+      send = original.send; models = original.models; editing = original.editing; savingModel = original.savingModel;
       drawShelf();
     }
   });
-  assert.equal(passed.length, 15);
+  assert.equal(passed.length, 18);
   console.log(`PASS: ${passed.length} model form model setup checks`);
 }

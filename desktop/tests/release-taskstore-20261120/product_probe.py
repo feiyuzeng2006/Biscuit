@@ -67,11 +67,10 @@ try:
         with contextlib.redirect_stdout(io.StringIO()):a.send('synthetic request')
         assert a.task_state.requests[-1]['text']=='synthetic request'
         if os.name=='nt':
-            from feiyu.providers import ToolCall
-            a.backend.script=[('',[call('bg','bash',command='echo synthetic',background=True),ToolCall('sym','symbol',dict(action='definition',path='x.py',name='x'))]),('continued',[])]
+            a.backend.script=[('',[call('bg','bash',command='echo synthetic',background=True)]),('continued',[])]
             with contextlib.redirect_stdout(io.StringIO()):a.send('synthetic refusal')
             results=[m for m in a.backend.messages if m['role']=='tool']
-            assert len(results)==2 and all('Windows' in m['content'] for m in results),results
+            assert len(results)==1 and 'Windows' in results[0]['content'],results
             assert not unpaired(a.backend.messages)
         print('Agent.send actual persistence PASS; Windows refusal executed:',os.name=='nt')
     elif mode=='failure':

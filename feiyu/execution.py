@@ -7,7 +7,7 @@ import uuid
 from .schema import validate
 
 
-PARALLEL_SAFE = frozenset({'read_file', 'list_files', 'search', 'web_fetch',
+PARALLEL_SAFE = frozenset({'read_file', 'list_files', 'search', 'code_map', 'web_fetch',
                            'web_search', 'task', 'skill'})
 
 
@@ -158,10 +158,6 @@ class Executor:
                             self.box.mcp.close()
                         except Exception as cleanup_error:
                             record['evidence_error'] = 'MCP cleanup failed: %s' % cleanup_error
-                    try:
-                        self.box.lsp.close()
-                    except Exception:
-                        pass  # Preserve the critical journal error after cleanup attempts.
                     raise
             if durable_op is not None and durable_op.get('kind') == 'background-job':
                 record['state'] = durable_op['state']

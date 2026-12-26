@@ -4,11 +4,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkOffice } from './office-ui.mjs';
 import { checkModelForm } from './model-form.mjs';
-import { checkLayout, retainLayout } from './layout.mjs';
+import { checkLayout, checkZoom, retainLayout } from './layout.mjs';
 import { dialogueFixture } from './dialogue-fixture.mjs';
 import { checkAppearance } from './appearance.mjs';
+import { checkWelcome, checkFilesAndTerminal, checkExecution, resize } from './stargaze-ui.mjs';
 import { checkUpdateFailure, checkUpdateNotice } from './update-ui.mjs';
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'feiyu-desktop-test-'));
@@ -17,6 +17,16 @@ const other = path.join(temporary, 'other');
 await fs.mkdir(workspace); await fs.mkdir(other);
 await fs.writeFile(path.join(workspace, 'README.md'), '# Feiyu Workbench\n\nElectron + Python agent.\n');
 await fs.writeFile(path.join(other, 'second.txt'), 'Second workspace');
+const localImage = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2XcAAAAASUVORK5CYII=', 'base64');
+await fs.writeFile(path.join(workspace, 'out.png'), localImage);
+await fs.writeFile(path.join(other, 'out.png'), localImage);
+await fs.writeFile(path.join(workspace, 'summary.py'), 'visits = [26, 35, 48]\nprint(sum(visits))  # 109\n');
+const fileFixtures = path.join(workspace, 'fixtures');
+await fs.mkdir(fileFixtures);
+await fs.writeFile(path.join(fileFixtures, 'wide.txt'), 'very long line '.repeat(500));
+await fs.writeFile(path.join(fileFixtures, 'long.txt'), 'example line\n'.repeat(100_000) + 'last line');
+for (let index = 1; index <= 9; ++index) await fs.writeFile(path.join(fileFixtures, 'item-' + index + '.txt'), 'File ' + index);
 await fs.mkdir(path.join(temporary, 'config'), { recursive: true });
 const env = { ...process.env, FEIYU_DISABLE_UPDATE_CHECK: '1', HOME: temporary, XDG_CONFIG_HOME: path.join(temporary, 'config'),
   XDG_STATE_HOME: path.join(temporary, 'state'), XDG_DATA_HOME: path.join(temporary, 'data'),
@@ -38,13 +48,25 @@ let application, page;
 try {
   const launch = (resume = false) => electron.launch({
     ...(process.env.FEIYU_TEST_EXECUTABLE ? { executablePath: process.env.FEIYU_TEST_EXECUTABLE } : {}),
-    args: [...(process.env.FEIYU_TEST_EXECUTABLE ? [] : [desktop]), '-w', workspace, ...(resume ? ['--resume'] : []), ...(process.env.FEIYU_TEST_SCALE ? ['--force-device-scale-factor=' + process.env.FEIYU_TEST_SCALE] : [])], env, timeout: 30000,
+    args: [...(process.env.FEIYU_TEST_EXECUTABLE ? [] : [desktop]), '-w', workspace, ...(resume ? ['--resume'] : []),
+      ...(process.env.BISCUIT_HEADLESS ? ['--ozone-platform=headless', '--disable-gpu'] : []),
+      ...(process.env.FEIYU_TEST_SCALE ? ['--force-device-scale-factor=' + process.env.FEIYU_TEST_SCALE] : [])], env, timeout: 30000,
   });
   application = await launch();
   page = await application.firstWindow();
   page.setDefaultTimeout(10000);
   const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  const remoteRequests = new Set();
+  function monitor(window) {
+    window.on('pageerror', error => { errors.push(error.message); console.error('Renderer error:', error.stack); });
+    window.on('console', message => {
+      if (/Content Security Policy|unhandled/i.test(message.text())) errors.push(message.text());
+    });
+    window.on('request', request => {
+      if (/^https?:/.test(request.url())) remoteRequests.add(request.url());
+    });
+  }
+  monitor(page);
   await expect(page.locator('#s-ver')).not.toHaveText('—', { timeout: 30000 });
   expect(await page.evaluate(() => window.feiyuDesktop.core.invoke('shown'))).toBe(true);
   const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -66,16 +88,17 @@ try {
   await expect(page.locator('#startup')).toHaveCount(0, { timeout: 6500 });
   await expect(page.locator('#input')).toBeFocused();
   await expect(page.locator('.backend-error')).toHaveCount(0);
-  await checkUpdateFailure(application, page);
+  await expect(page.locator('.files-panel')).toBeHidden();
+  await checkWelcome(application, page);
   await checkLayout(application, page, 'empty');
   const thinking = page.locator('#thinking-control');
   const trigger = thinking.locator('.trigger');
-  await expect(trigger).toContainText('模型默认');
+  await expect(trigger).toHaveAttribute('aria-label', /模型默认/);
   await trigger.click();
   await thinking.getByRole('slider').press('End');
-  await expect(trigger).toContainText('Pro');
+  await expect(trigger).toHaveAttribute('aria-label', /Pro/);
   await thinking.getByRole('button', { name: '恢复模型设置' }).click();
-  await expect(trigger).toContainText('模型默认');
+  await expect(trigger).toHaveAttribute('aria-label', /模型默认/);
   await thinking.getByRole('slider').focus();
   await thinking.getByRole('slider').press('Escape');
   await expect(trigger).toBeFocused();
@@ -91,10 +114,15 @@ try {
   application = await launch(true);
   page = await application.firstWindow();
   page.setDefaultTimeout(10000);
-  page.on('pageerror', error => errors.push(error.message));
+  monitor(page);
   await expect(page.locator('#startup')).toHaveCount(0, {timeout:15000});
   await expect(page.locator('#s-ver')).not.toHaveText('—', {timeout:30000});
   await expect(page.locator('body')).toContainText('GUI reply 1 中文 😀 𠮷', {timeout:30000});
+  await page.evaluate(() => {
+    window.thinkingWrites = [];
+    window.originalSend = send;
+    send = (message, ...args) => { if (message.op === 'thinking_level') thinkingWrites.push(message); return originalSend(message, ...args); };
+  });
   await page.locator('#thinking-control .trigger').click();
   const slider = page.locator('#thinking-control').getByRole('slider');
   await slider.click({ trial: true });
@@ -102,16 +130,18 @@ try {
   await page.mouse.move(box.x + 16, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 12 });
-  await expect(page.locator('#thinking-control .trigger')).toContainText('模型默认');
+  await expect(page.locator('#thinking-control .trigger')).toHaveAttribute('aria-label', /模型默认/);
+  expect(await page.evaluate(() => thinkingWrites.length)).toBe(0);
   await page.mouse.up();
-  await expect(page.locator('#thinking-control .trigger')).toContainText('Pro');
+  expect(await page.evaluate(() => thinkingWrites.map(message => message.level))).toEqual(['xhigh']);
+  await expect(page.locator('#thinking-control .trigger')).toHaveAttribute('aria-label', /Pro/);
   await expect(slider).toHaveAttribute('aria-valuetext', 'Pro');
   await fs.mkdir(path.join(desktop, 'test-results'), { recursive: true });
   await page.locator('#thinking-control .pop').screenshot({ path: path.join(desktop, 'test-results/thinking-pro.png') });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect.poll(() => page.locator('#thinking-control .stone').evaluate(
-    el => el.getAnimations()[0].playState)).toBe('paused');
+    el => el.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
   await page.locator('#thinking-control .pop').screenshot({ path: path.join(desktop, 'test-results/thinking-pro-dark.png') });
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
   await page.locator('#input').fill('synthetic resumed 中文 😀 𠮷');
@@ -124,10 +154,13 @@ try {
   expect(JSON.parse(await fs.readFile(path.join(sessionsRoot, journal), 'utf8')).payload.session_id).toBe(saved.session_id);
   expect(fixture.requests[1].messages.filter(m => m.role === 'user').length).toBeGreaterThanOrEqual(2);
   console.log('PASS: actual GUI streamed synthetic conversation and durable session restore after actual application restart');
-  await expect(page.getByRole('button', { name: '· README.md', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '· README.md', exact: true }).click();
+  if (!await page.locator('.files-panel').isVisible()) await page.locator('#act-files').click();
+  const readme = page.locator('.files-list').getByRole('button', { name: 'README.md', exact: true });
+  await expect(readme).toBeVisible();
+  await readme.click();
   await expect(page.locator('.file-preview')).toContainText('Electron + Python agent.');
   await checkLayout(application, page, 'file');
+  await checkZoom(application, page);
   const isolation = await page.evaluate(() => ({ require: typeof window.require, process: typeof window.process }));
   expect(isolation).toEqual({ require: 'undefined', process: 'undefined' });
   const denied = await page.evaluate(async () => {
@@ -149,23 +182,31 @@ try {
   await page.waitForFunction(() => window.__terminalOutput.includes('FEIYU_TERMINAL_OK'));
   await fs.mkdir(path.join(desktop, 'test-results'), { recursive: true });
   await page.screenshot({ path: path.join(desktop, 'test-results/workbench.png') });
+  await checkFilesAndTerminal(application, page);
+  await page.locator('#input').fill('切换失败后保留草稿');
+  await page.evaluate(dir => goDesk(dir), path.join(workspace, 'missing'));
+  await expect(page.locator('#input')).toHaveValue('切换失败后保留草稿');
+  await expect(page.locator('#send')).toBeEnabled();
+  await expect(page.locator('#desk-path')).toHaveAttribute('title', await fs.realpath(workspace));
+  await expect(page.locator('.backend-error')).toHaveCount(0);
+  await page.locator('#input').fill('');
   await page.evaluate(dir => goDesk(dir), other);
   await expect(page.locator('#desk-path')).toHaveAttribute('title', await fs.realpath(other));
-  await expect(page.getByRole('button', { name: '· second.txt', exact: true })).toBeVisible();
-  await expect(page.locator('.file-tabs')).not.toContainText('README.md');
-  // Narrow layouts share space with the sidebar: restore it through the visible preview toggle.
-  if (!await page.locator('#nav-shelf').isVisible()) {
-    await expect(page.locator('.files-panel')).toBeVisible();
-    await page.locator('#act-files').click();
-    await expect(page.locator('.files-panel')).toBeHidden();
-  }
+  await expect(page.locator('.files-list').getByRole('button', { name: 'second.txt', exact: true })).toBeVisible();
+  await expect(page.locator('.file-tabs')).toHaveCount(0);
+  if (!await page.locator('#nav-shelf').isVisible()) await page.locator('#side-toggle').click();
   await expect(page.locator('#nav-shelf')).toBeVisible();
-  await checkOffice(application,page,other,path.join(desktop,'test-results'),fixture);
   await page.locator('#nav-shelf').click();
   await expect(page.locator('#shelf')).toBeVisible();
   await checkModelForm(page);
   await checkAppearance(page);
   await expect(page.locator('#startup')).toHaveCount(0);
+  // Test both a hidden, intentionally inert drawer and the full desktop.
+  // The default display of headless Ozone is only 800 × 600.
+  await resize(application, page, 800, 560);
+  await expect(page.locator('#side[inert]')).toHaveCount(1);
+  await expect(page.locator('#conversation[inert]')).toHaveCount(0);
+  await resize(application, page, 1440, 920);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.reload();
   await expect(page.locator('#startup')).toBeVisible();
@@ -177,8 +218,19 @@ try {
   expect(await page.locator('[inert]').count()).toBe(0);
   expect(errors).toEqual([]);
   console.log('PASS: fullscreen icon-only intro, automatic exit, Escape, reduced motion, focus restoration');
+  if (await page.locator('.files-panel').isVisible()) await page.locator('#act-files').click();
+  await checkExecution(application, page);
+  // The timed benchmark toggles the files panel. Restore the sidebar before
+  // deliberately testing the inline update notice at minimum window width.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  if (await page.locator('.files-panel').isVisible()) await page.locator('#act-files').click();
+  await expect(page.locator('#act-files')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('.files-panel')).toBeHidden();
+  await expect(page.locator('#side-status')).toBeVisible();
+  await checkUpdateFailure(application, page);
   await checkUpdateNotice(application, page);
   expect(errors).toEqual([]);
+  expect([...remoteRequests]).toEqual([]);
   console.log('PASS: real backend, file preview, isolated renderer, path boundary, PTY, workspace switching, settings');
 } catch (error) {
   try { await retainLayout(page, 'failure'); } catch {}

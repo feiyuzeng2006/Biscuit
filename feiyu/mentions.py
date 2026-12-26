@@ -19,12 +19,12 @@
 不各写一套（0.65.1 那条「这条路终端有的东西它有吗」反过来的一面）。
 """
 
+import heapq
 import os
+import re
 from pathlib import Path
 
 from . import files, images
-from .presentation_content import PresentationError
-from .tools import read_document
 
 # 一个文件最多贴多少行 比 read_file 的 READ_CAP 小得多：`@` 是随手打的，
 # 一句话里指三四个文件很常见，每份都整贴等于拿上下文换排版
@@ -45,6 +45,7 @@ _OPENERS = " \t\n\r([{（「【"
 _BREAK = "。，、；：！？）】》」』,.;:!?)]}>'\" \t\n\r"
 # 一段 mention 原文最多这么长 再长的多半是粘进来的一整行，没必要挨个位置去试
 MAX_TOKEN = 300
+_SPAN = re.compile(r":([0-9]{1,8})(?:-([0-9]{1,8}))?(?=$|[" + re.escape(_BREAK.replace(":", "")) + "])")
 
 
 def _candidates(raw: str) -> list[str]:
@@ -82,6 +83,8 @@ def _tokens(text: str):
         if rest.startswith('"'):
             end = rest.find('"', 1)
             raw = rest[: end + 1] if end > 0 else ""
+            if raw and rest[end+1:].startswith(":"):
+                raw += rest[end+1:].split(" ")[0].split("\t")[0].split("\n")[0][:MAX_TOKEN]
         else:
             raw = rest.split(" ")[0].split("\t")[0].split("\n")[0][:MAX_TOKEN]
         if not raw:
@@ -115,20 +118,69 @@ def _inside(root: Path, shown: str) -> Path | None:
         return None
 
 
-def find(text: str, root: Path) -> list[tuple[str, Path]]:
-    """按出现顺序返回 (正文里的写法, 解析到的路径)，同一个文件只算一次"""
-    out: list[tuple[str, Path]] = []
-    seen: set[Path] = set()
+def _reference(raw, root):
+    """Explicit line selectors take precedence over punctuation trimming.
+
+    An invalid range must never degrade to an attachment of the whole file.
+    Quoted paths may contain spaces, including before a range selector.
+    """
+    # In Chinese a sentence can continue immediately after the comma.
+    # Inspect only the first selector, outside any quoted filename.
+    start = raw.find('"', 1) + 1 if raw.startswith('"') else 0
+    colon = raw.find(":", start)
+    span = _SPAN.match(raw, colon) if colon >= 0 else None
+    if span:
+        name = raw[:span.start()]
+        if len(name) > 1 and name[0] == name[-1] == '"':
+            name = name[1:-1]
+        target = _inside(root, name)
+        if target is not None and target.is_file():
+            return name + span[0], target, (int(span[1]), int(span[2] or span[1]))
+        return None
+    if re.search(r":[0-9-]", raw[start:]) or (start and colon == start):
+        return None
+    for shown in _candidates(raw):
+        target = _inside(root, shown)
+        if target is not None:
+            return shown, target, None
+    return None
+
+
+def _references(text, root):
+    seen = set()
     for raw, _start, _end in _tokens(text):
-        for shown in _candidates(raw):
-            target = _inside(root, shown)
-            if target is None:
-                continue
-            if target not in seen:
-                seen.add(target)
-                out.append((shown, target))
-            break
-    return out
+        ref = _reference(raw, root)
+        if ref and ref[1:] not in seen:
+            seen.add(ref[1:])
+            yield ref
+
+
+def find(text: str, root: Path) -> list[tuple[str, Path]]:
+    """按出现顺序返回写法和真实路径。同一文件的不同范围各自保留。"""
+    return [(shown, target) for shown, target, _ in _references(text, root)]
+
+
+def _selection(target, span, budget):
+    """Read the requested lines on send. A partial quote grants no write access."""
+    from .verification import _read_safe
+
+    first, last = span
+    if not 1 <= first <= last or last - first >= MAX_LINES:
+        return f"（行号无效或超过 {MAX_LINES} 行，请缩小选区）", "未贴"
+    try:
+        raw, _ = _read_safe(target, 2 * 1024 * 1024)
+        if b"\0" in raw:
+            raise ValueError
+        # Use the same line breaks as the preview, including lone CR.
+        lines = re.split(r"\r\n?|\n", raw.decode("utf-8", "replace"))
+    except (ValueError, OSError):
+        return "（文件过大、不可读或不是普通文本）", "未贴"
+    if last > len(lines):
+        return f"（文件当前只有 {len(lines)} 行，无法引用该范围）", "未贴"
+    body = "\n".join(f"{i}\t{lines[i-1]}" for i in range(first, last+1))
+    if len(body) > budget:
+        return "（选区超过本次字符预算，请缩小范围）", "未贴"
+    return body, f"{last-first+1} 行"
 
 
 def _listing(target: Path, budget: int) -> tuple[str, str]:
@@ -218,6 +270,8 @@ def _one(shown: str, target: Path, budget: int, watcher) -> tuple[str, str]:
         # 图片不在这儿贴：能不能看图是按模型配置来的（`vision`），那道判断在
         # `_read_image` 里，重写一遍迟早会跟它漂开 路径已经确认了，让它自己去读
         return "（这是图片，路径没问题 要看内容就用 read_file 读它 ）", "图片"
+    from .tools import read_document
+
     try:
         extracted = read_document(target, watcher=watcher)
         if extracted is not None:
@@ -228,8 +282,13 @@ def _one(shown: str, target: Path, budget: int, watcher) -> tuple[str, str]:
             return ("（从 %s 里抽出的文本，排版和图片没有保留）\n\n%s" % (
                 kind, text or "（没抽到文字）"), kind)
         raw = target.read_bytes()
-    except PresentationError as exc:
-        return f"（{exc}）", "读不了"
+    except ValueError as exc:
+        if target.suffix.lower() == ".pptx":
+            from .presentation_content import PresentationError
+
+            if isinstance(exc, PresentationError):
+                return f"（{exc}）", "读不了"
+        raise
     except OSError as exc:
         return "（读不了：%s: %s）" % (type(exc).__name__, exc), "读不了"
     if b"\0" in raw[:8192]:
@@ -244,9 +303,11 @@ def expand(text: str, root: Path, watcher=None) -> tuple[str, list[str]]:
 
     一个都没解析出来时返回 ("", [])：没有 `@` 的那条路一个字节都不多花。
     """
-    hits = find(text, root)
+    hits = list(_references(text, root))
     if not hits:
         return "", []
+    from . import permissions
+    deny = [r for r in permissions.load()["deny"] if isinstance(r, str)]
     blocks: list[str] = []
     said: list[str] = []
     left = MAX_CHARS
@@ -254,7 +315,7 @@ def expand(text: str, root: Path, watcher=None) -> tuple[str, list[str]]:
     # 只报路径。**按顺序砍后面的**：边贴边判的话，前几个因为份小被跳过，
     # 分母跟着变小，后几个反而贴上了 —— 用户先说的那个没了，最后说的那个在
     keep = min(len(hits), max(1, MAX_CHARS // MIN_SHARE))
-    for i, (shown, target) in enumerate(hits):
+    for i, (shown, target, span) in enumerate(hits):
         if i >= keep:
             # 贴不下也要把路径报出去：它至少不用再猜一遍名字
             blocks.append("----- %s -----\n（这次没贴内容，一句话里指的东西太多了 "
@@ -264,12 +325,23 @@ def expand(text: str, root: Path, watcher=None) -> tuple[str, list[str]]:
         # **按份分，不是先到先得。** 一句话里指三个文件是常事，让第一个把预算
         # 吃光的话后两个只剩零头甚至一个字没有 —— 而用户是把这三个一起指出来的。
         # 小的用不完，余下的自然滚给后面（除号里的分母跟着 i 走）。
-        body, brief = _one(shown, target, max(0, left) // (keep - i), watcher)
+        budget = max(0, left) // (keep - i)
+        name = target.relative_to(root).as_posix()
+        original = shown.rsplit(":", 1)[0] if span else shown
+        if (permissions.DENY_PATHS.search(name) or permissions.DENY_PATHS.search(original.replace("\\", "/"))
+                or any(permissions.matches(rule, "read_file", path)
+                       for rule in deny for path in (name, original, str(target)))):
+            body, brief = "（读取规则禁止引用此文件）", "未贴"
+        elif span:
+            body, brief = _selection(target, span, budget)
+        else:
+            body, brief = _one(shown, target, budget, watcher)
         left -= len(body)
         blocks.append("----- %s -----\n%s" % (shown, body))
         said.append("%s（%s）" % (shown, brief))
-    note = ("\n\n（下面是用户用 @ 指的东西，已经替你读好了，"
-            "不用再调 read_file 读同一份 ）\n\n" + "\n\n".join(blocks))
+    hint = ("选行引用仅包含指定行，修改前请用 read_file 核对文件。" if any(s for _, _, s in hits)
+            else "不用再调 read_file 读同一份 ")
+    note = "\n\n（下面是用户用 @ 指的东西，已经替你读好了，" + hint + "）\n\n" + "\n\n".join(blocks)
     return note, said
 
 
@@ -278,7 +350,7 @@ def complete(root: Path, prefix: str, cap: int = COMPLETE_CAP) -> list[str]:
 
     **一次只扫一层。** 给整棵树建索引再模糊匹配当然更聪明，但那要么每按一个键
     走一遍 os.walk（大仓库上几百毫秒），要么维护一份会过期的缓存。按目录
-    `scandir` 永远是常数时间，手感也跟 shell 补全一样。
+    `scandir` 后先筛名字，只为匹配项取类型，最后取排序靠前的结果。
     """
     head, sep, tail = prefix.rpartition("/")
     try:
@@ -287,26 +359,27 @@ def complete(root: Path, prefix: str, cap: int = COMPLETE_CAP) -> list[str]:
         return []
     if here != root and root not in here.parents:
         return []
+    want = tail.lower()
+    show_hidden = tail.startswith(".")
+
+    def candidates(entries):
+        for entry in entries:
+            name = entry.name
+            if (name.startswith(".") and not show_hidden) or not name.lower().startswith(want):
+                continue
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                continue
+            if not is_dir or name not in files.IGNORE_DIRS:
+                yield not is_dir, name
+
     try:
-        entries = sorted(os.scandir(here), key=lambda e: (not e.is_dir(), e.name))
+        with os.scandir(here) as entries:
+            matches = heapq.nsmallest(max(1, cap), candidates(entries))
     except OSError:
         return []
-    want = tail.lower()
-    out = []
-    for entry in entries:
-        name = entry.name
-        # 点开头的要自己先打个点才出来，跟 shell 一样
-        if name.startswith(".") and not tail.startswith("."):
-            continue
-        is_dir = entry.is_dir()
-        if is_dir and name in files.IGNORE_DIRS:
-            continue
-        if not name.lower().startswith(want):
-            continue
-        out.append(head + sep + name + ("/" if is_dir else ""))
-        if len(out) >= cap:
-            break
-    return out
+    return [head + sep + name + ("" if is_file else "/") for is_file, name in matches]
 
 
 def typing(text: str) -> str | None:

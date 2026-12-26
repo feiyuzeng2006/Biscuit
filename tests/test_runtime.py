@@ -34,7 +34,7 @@ class TestFrozenEnvironment(unittest.TestCase):
             self.assertEqual(dict(os.environ), {'LD_LIBRARY_PATH': '/user/lib'})
 
     def test_explicit_trust_store_is_not_overridden(self):
-        with patch('feiyu.runtime.ssl.create_default_context') as create:
+        with patch('ssl.create_default_context') as create:
             result = self.configure({'SSL_CERT_FILE': '/missing.pem'})
         create.assert_not_called()
         self.assertEqual(result['SSL_CERT_FILE'], '/missing.pem')
@@ -42,13 +42,13 @@ class TestFrozenEnvironment(unittest.TestCase):
     def test_empty_build_machine_store_uses_host_ca(self):
         empty = Mock(); empty.cert_store_stats.return_value = {'x509_ca': 0}
         loaded = Mock(); loaded.cert_store_stats.return_value = {'x509_ca': 10}
-        with patch('feiyu.runtime.ssl.create_default_context', side_effect=[empty, loaded]), \
+        with patch('ssl.create_default_context', side_effect=[empty, loaded]), \
              patch('feiyu.runtime.os.path.isfile', return_value=True):
             result = self.configure({})
         self.assertEqual(result['SSL_CERT_FILE'], '/etc/ssl/certs/ca-certificates.crt')
 
     def test_working_default_store_is_preserved(self):
         loaded = Mock(); loaded.cert_store_stats.return_value = {'x509_ca': 10}
-        with patch('feiyu.runtime.ssl.create_default_context', return_value=loaded):
+        with patch('ssl.create_default_context', return_value=loaded):
             result = self.configure({})
         self.assertNotIn('SSL_CERT_FILE', result)

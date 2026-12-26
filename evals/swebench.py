@@ -21,7 +21,7 @@
 镜像里的仓库先 `docker cp` 出来到宿主机工作区，再把工作区挂回容器的 `/testbed` ——
 于是 `read_file` / `write_file` / `search` 一个字都不用改（它们照旧在宿主机上操作），
 只有跑测试要 `docker exec`。反过来（把 feiyu 装进 4503 个镜像）既慢又脏，
-而且沙箱、LSP、jobs 全要在容器里重配一遍。
+而且沙箱和 jobs 全要在容器里重配一遍。
 这也是 mini-swe-agent 那套做法，head-to-head 才对得起"同一个条件"。
 """
 

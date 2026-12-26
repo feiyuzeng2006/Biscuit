@@ -11,7 +11,7 @@
 认不出来就返回一句"这个接口没有查额度的地方"——**绝不猜，也绝不显示一个编的数**。
 
 这跟"不要写内置价格表"那条不冲突：那条禁的是**会过期的事实**（模型 id、单价），
-而这张表记的是**接口形状**，跟 `lsp.SERVERS` 是一类东西。真变了也是整条失效、
+而这张表记的是**接口形状**。真变了也是整条失效、
 显示"查不到"，不会像过期的价格那样给出一个看着对其实错的数。
 
 ## 密钥只发给你自己填的那个 host
@@ -27,9 +27,7 @@
 import json
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 
 TIMEOUT = 8
@@ -84,6 +82,8 @@ def _get(url: str, key: str, base: str) -> dict | None:
     而不是指望上面每个查法自己记得。 """
     if not _same_host(base, url):
         return None
+    import urllib.request
+
     request = urllib.request.Request(url, headers={
         "Authorization": "Bearer " + key,
         "Accept": "application/json",
@@ -192,6 +192,8 @@ def look(entry: dict, *, fresh: bool = False, cached: bool = False) -> tuple["Ba
     （`/cost` 是同步的，实测这条路走代理偶尔要八秒 —— 让终端卡八秒去显示
     一个锦上添花的数字，是本末倒置）。
     """
+    if entry.get("kind") == "chatgpt" or entry.get("plan"):
+        return None, "订阅用量请在服务商的账户页面查看"
     base = str(entry.get("base_url") or "")
     key = str(entry.get("key") or "")
     if not base or not key:

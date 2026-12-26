@@ -305,6 +305,7 @@ _LABEL = {
     "edit_file": "Update",
     "list_files": "List",
     "search": "Search",
+    "code_map": "代码导航",
     "web_fetch": "Fetch",
     "web_search": "WebSearch",
     "remember": "Remember",
@@ -314,7 +315,6 @@ _LABEL = {
     "job": "Job",
     "ask_user": "Ask",
     "git": "Git",
-    "symbol": "Symbol",
     "skill": "Skill",
     "image_generate": "Image",
 }
@@ -325,6 +325,7 @@ _HEADLINE_ARG = {
     "edit_file": "path",
     "list_files": "pattern",
     "search": "regex",
+    "code_map": "query",
     "web_fetch": "url",
     "web_search": "query",
     # 确认时人只看得到这一行，不把 fact 显出来就等于让人盲签
@@ -332,7 +333,6 @@ _HEADLINE_ARG = {
     "task": "prompt",
     "job": "action",
     "git": "action",
-    "symbol": "name",
     "skill": "name",
     # 问句本身就是这次调用的全部内容，不显出来那行就只剩一个 Ask
     "ask_user": "question",
@@ -407,10 +407,11 @@ def tool_preview(rows: list[tuple[str, str]]) -> str:
 
 
 def tool_result(summary: str, detail: list[tuple[str, str]], *, is_error: bool,
-                shows: str = "", cid: str = "") -> str:
+                shows: str = "", cid: str = "", compact: str = "") -> str:
     """detail 是 (kind, text)，kind 为 '-' / '+' / '' shows 是一张要画给人看的图
     cid 是这次调用的 id，前端靠它把结果挂回对应那条调用上 """
     events.emit("tool_result", summary=summary, is_error=is_error, shows=shows, id=cid,
+                **({"compact": compact} if compact else {}),
                 detail=[{"kind": k, "text": t} for k, t in detail])
     tint = "red" if is_error else "grey"
     lines = ["  " + paint(tint, f"{ELBOW}  {clip(summary, width() - 6)}")]
@@ -517,8 +518,8 @@ def _lines(text: str, color: str) -> str:
     return "\n".join("  " + paint(color, row) for row in rows)
 
 
-def notice(text: str) -> str:
-    events.emit("note", level="notice", text=text)
+def notice(text: str, *, topic: str = "") -> str:
+    events.emit("note", level="notice", text=text, **({"topic": topic} if topic else {}))
     return _lines(text, "grey")
 
 
@@ -1383,6 +1384,7 @@ SLASH = {
     "/help": "显示帮助",
     "/model": "查看或切换模型",
     "/key": "添加 / 查看 / 删除模型配置",
+    "/connect": "登录 ChatGPT 或连接编程套餐",
     "/style": "查看或切换回答风格",
     "/effort": "查看或切换推理强度（越高越肯想、也越贵）",
     "/theme": "界面主题：default / swiss（国际现代主义）",
@@ -1392,7 +1394,6 @@ SLASH = {
     "/review": "让一个没看过过程的模型给这次改动打分",
     "/cost": "按任务看最近的 token 和花费",
     "/memory": "查看 / 添加 / 删除这个目录的长期记忆",
-    "/dream": "整理记忆：run / show / apply / discard / auto on|off",
     "/hooks": "看在哪些时机会跑哪些外部命令",
     "/sandbox": "bash 沙箱：off / workspace / strict",
     "/jobs": "看 / 停掉挂在后台跑的命令",

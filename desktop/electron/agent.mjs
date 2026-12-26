@@ -40,7 +40,7 @@ export class AgentProcess {
       try {
         const event = JSON.parse(line);
         if (event.kind === 'status') this.onState({ state: 'ready' });
-        this.onEvent(line);
+        this.onEvent(line, event);
       } catch { this.onLog('后端输出了无效的协议事件\n'); }
     });
     child.stderr.on('data', data => this.onLog(data));

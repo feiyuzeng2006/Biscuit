@@ -1,8 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, net } from 'electron';
-import { randomUUID } from 'node:crypto';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { readDeck } from './office/deck.mjs';
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, nativeTheme, net } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -10,17 +6,19 @@ import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { AgentProcess, resolveBackend } from './agent.mjs';
+import { ReportWriter } from './reports.mjs';
+import { ClientSessions } from './clients.mjs';
 import { underRoot, readBounded, listFiles, previewFile, uploadFile, MAX_IMAGE } from './files.mjs';
 import { pickWorkspace, readLast, writeLast } from './workspace.mjs';
 import { installTarget, downloadPackage, installPackage } from './install-update.mjs';
-import { createUpdateChecker } from './updates.mjs';
+import { createUpdateChecker, downloadPreference } from './updates.mjs';
 
 // Preserve Chromium workspace/localStorage identity across the display-name change.
 app.setPath('userData', path.join(app.getPath('appData'), 'feiyu-desktop'));
 app.setName('Biscuit');
 const checkUpdates = createUpdateChecker({ current: app.getVersion(), platform: process.platform,
   linuxDeb: process.platform === 'linux' && !process.env.APPIMAGE && process.execPath === '/opt/Biscuit/feiyu-desktop',
-  arch: process.arch, request: (...args) => net.fetch(...args) });
+  arch: process.arch, request: (...args) => net.fetch(...args), now: () => Date.now() });
 
 const target = installTarget({ packaged: app.isPackaged, platform: process.platform,
   executable: process.execPath, env: process.env, current: app.getVersion() });
@@ -41,11 +39,11 @@ function updatePhase(phase, details = {}) {
   updateState = { phase, ...details };
   emit('feiyu://update', updateState);
 }
-async function prepareUpdate(latest) {
+async function prepareUpdate(latest, freeMirror) {
   if (!target || !['idle', 'error'].includes(updateState.phase)) return;
   updatePhase('downloading', { percent: 0, latest });
   try {
-    const release = await checkUpdates();
+    const release = downloadPreference(await checkUpdates(), freeMirror);
     if (release.status !== 'available' || release.latest !== latest) throw Error('版本信息已变化，请重新检查');
     await fsp.mkdir(updateCache, {recursive:true, mode:0o700});
     staging = await fsp.mkdtemp(path.join(updateCache, 'stage-' + release.latest + '-'));
@@ -81,6 +79,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const rendererURL = pathToFileURL(path.resolve(here, '../dist/index.html')).href;
 const require = createRequire(import.meta.url);
+const clients = new ClientSessions((...args) => require('node-pty').spawn(...args),
+  event => emit('feiyu://client', event));
+const reports = new ReportWriter();
 const options = { workspace: null, resume: false, model: null };
 const argv = process.argv.slice(app.isPackaged ? 1 : 2);
 for (let i = 0; i < argv.length; i++) {
@@ -90,10 +91,13 @@ for (let i = 0; i < argv.length; i++) {
 }
 let lastFile;
 let win, agent, terminal, workspace, transition, shown;
+let terminalGeneration = 0;
 let state = { state: 'starting' };
 let quitting = false;
-const logDir = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'feiyu');
-fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+const logDir = process.platform === 'win32' && !process.env.XDG_STATE_HOME
+  ? path.join(app.getPath('userData'), 'logs')
+  : path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local/state'), 'feiyu');
+try { fs.mkdirSync(logDir, { recursive: true, mode: 0o700 }); } catch { /* Logging is optional. */ }
 const logPath = path.join(logDir, 'desktop.log');
 function log(data) {
   try {
@@ -110,19 +114,32 @@ function trusted(event) {
     throw new Error('不允许的桌面调用来源');
   }
 }
-function stopTerminal() { const old = terminal; terminal = null; try { old?.kill(); } catch {} }
+function stopTerminal() {
+  ++terminalGeneration;
+  const old = terminal;
+  terminal = null;
+  try { old?.kill(); } catch {}
+}
 function dimensions(args) {
-  return { cols: Math.max(2, Math.min(500, Number(args.cols) || 80)), rows: Math.max(2, Math.min(300, Number(args.rows) || 24)) };
+  return { cols: Math.trunc(Math.max(2, Math.min(500, Number(args.cols) || 80))),
+    rows: Math.trunc(Math.max(2, Math.min(300, Number(args.rows) || 24))) };
 }
 async function startAgent(next, resume = false) {
   if (transition) throw new Error('工作台正在切换，请稍后再试');
+  let validated = false;
   transition = (async () => {
+    if (process.platform === 'win32' && /^[a-z]:(?![\\/])/i.test(next))
+      throw new Error('请使用带盘符的完整路径，例如 C:\\Projects');
     const target = await fsp.realpath(next);
     if (!(await fsp.stat(target)).isDirectory()) throw new Error('请选择文件夹');
+    validated = true;
+    reports.reset();
+    clients.close();
     stopTerminal();
     if (!agent) agent = new AgentProcess({
       backend: resolveBackend({ packaged: app.isPackaged, resources: process.resourcesPath, root }),
-      onEvent: line => emit('feiyu://event', line), onState: setState, onLog: log,
+      onEvent: (line, event) => { if (!reports.receive(event)) emit('feiyu://event', line); },
+      onState: setState, onLog: log,
     });
     await agent.start(target, { model: options.model, resume });
     workspace = target;
@@ -130,7 +147,10 @@ async function startAgent(next, resume = false) {
     return workspace;
   })();
   try { return await transition; }
-  catch (error) { setState({ state: 'error', message: error.message }); throw error; }
+  catch (error) {
+    if (validated || !workspace) setState({ state: 'error', message: error.message });
+    throw error;
+  }
   finally { transition = null; }
 }
 ipcMain.handle('feiyu:directory', async event => {
@@ -138,6 +158,22 @@ ipcMain.handle('feiyu:directory', async event => {
   const result = await dialog.showOpenDialog(win, { title: '选择工作台', properties: ['openDirectory'] });
   return result.canceled ? null : result.filePaths[0];
 });
+const windowsOverlay = process.platform === 'win32' &&
+  typeof BrowserWindow.prototype.setTitleBarOverlay === 'function';
+let overlayDark, overlayStyle;
+function titleOverlay(dark, height) {
+  return { color: dark ? '#141517' : '#FFFFFF', symbolColor: dark ? '#F5F5F7' : '#191A1D', height };
+}
+function refreshTitleOverlay() {
+  if (windowsOverlay && win && !win.isDestroyed()) {
+    const dark = overlayDark ?? nativeTheme.shouldUseDarkColors;
+    const height = win.getContentBounds().height <= 730 ? 40 : 44;
+    const style = dark + '/' + height;
+    if (style === overlayStyle) return;
+    overlayStyle = style;
+    win.setTitleBarOverlay(titleOverlay(dark, height));
+  }
+}
 ipcMain.handle('feiyu:window', (event, action) => {
   trusted(event);
   if (action === 'minimize') win.minimize();
@@ -147,70 +183,11 @@ ipcMain.handle('feiyu:window', (event, action) => {
 ipcMain.handle('feiyu:command', async (event, command, args = {}) => {
   trusted(event);
   switch (command) {
-    case 'presentation_design_enabled': return process.env.presentation_design_engine === '1';
-    case 'presentation_content':
-    case 'presentation_reference': {
-      const content = command === 'presentation_content';
-      const selected = await dialog.showOpenDialog(win, { title: content ? '导入 PPTX 内容' : '分析参考演示文稿', properties: ['openFile'],
-        filters: [{ name: 'PowerPoint', extensions: ['pptx'] }] });
-      if (selected.canceled || !selected.filePaths.length) return null;
-      const backend = resolveBackend({ packaged: app.isPackaged, resources: process.resourcesPath, root });
-      try {
-        const { stdout } = await promisify(execFile)(backend.command,
-          [...backend.args, content ? '--presentation-content' : '--presentation-reference', selected.filePaths[0]],
-          { windowsHide: true, timeout: 15000, maxBuffer: content ? 1024 * 1024 : 65536, env: { ...process.env, PYTHONUTF8: '1' } });
-        return JSON.parse(stdout);
-      } catch (error) {
-        if (content) {
-          if (error.killed) throw Error('读取 PPTX 超时');
-          const reason = error.stderr?.trim();
-          throw Error(reason && reason.length <= 320 ? reason : '无法导入 PPTX 内容，请检查文件和本机后端');
-        }
-        throw Error('无法读取参考 PPTX。请选择有效的 .pptx 文件（最多 16 MB、100 页）。');
-      }
-    }
-    case 'presentation_save': {
-      const deck = readDeck(args.deck);
-      if (!['pptx', 'json'].includes(args.format)) throw Error('未知文件格式');
-      const pptx = args.format === 'pptx';
-      const suffix = pptx ? '.pptx' : '.deck.json';
-      const name = deck.title.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || '演示文稿';
-      const result = await dialog.showSaveDialog(win, {
-        title: pptx ? '导出 PowerPoint' : '保存演示文稿源文件',
-        defaultPath: path.join(workspace || app.getPath('documents'), name + suffix),
-        filters: [{ name: pptx ? 'PowerPoint' : 'Biscuit 演示文稿', extensions: [pptx ? 'pptx' : 'json'] }],
-      });
-      if (result.canceled || !result.filePath) return null;
-      const destination = result.filePath;
-      if (!destination.toLowerCase().endsWith(pptx ? '.pptx' : '.json')) throw Error('请选择匹配的文件扩展名');
-      if (pptx && deck.design?.version === 2 && deck.design.direction === 'photography') {
-        const { deliverPhotography } = await import('./office/photo-delivery.mjs');
-        let backend, backendError;
-        try {
-          backend = resolveBackend({ packaged: app.isPackaged, resources: process.resourcesPath, root });
-        } catch (error) {
-          backendError = error.message;
-        }
-        return deliverPhotography(destination, deck, { backend, backendError });
-      }
-      const data = pptx ? await (await import('./office/pptx.mjs')).powerPoint(deck) : JSON.stringify(deck, null, 2);
-      const temp = path.join(path.dirname(destination), '.' + randomUUID() + '.tmp');
-      try {
-        await fsp.writeFile(temp, data, { flag: 'wx', mode: 0o600 });
-        await fsp.rename(temp, destination);
-      } finally { await fsp.rm(temp, { force: true }); }
-      if (pptx && process.env.presentation_design_engine === '1') {
-        try {
-          const backend = resolveBackend({ packaged: app.isPackaged, resources: process.resourcesPath, root });
-          return await (await import('./office/review.mjs')).reviewExport(destination, data, deck, backend);
-        } catch {
-          return { destination, status: 'preview_unavailable' };
-        }
-      }
-      return destination;
-    }
+    case 'title_theme':
+      if (typeof args.dark === 'boolean') { overlayDark = args.dark; refreshTitleOverlay(); }
+      return;
     case 'update_state': return updateState;
-    case 'prepare_update': return prepareUpdate(args.latest);
+    case 'prepare_update': return prepareUpdate(args.latest, args.freeMirror);
     case 'apply_update': return applyUpdate();
     case 'check_updates':
       if (args.automatic === true && process.env.FEIYU_DISABLE_UPDATE_CHECK === '1') {
@@ -221,12 +198,30 @@ ipcMain.handle('feiyu:command', async (event, command, args = {}) => {
       if (agent?.child && !transition) { emit('feiyu://state', state); return workspace; }
       return startAgent(workspace || options.workspace, options.resume);
     case 'send': return agent?.send(args.line) ?? Promise.reject(new Error('Agent 未连接'));
+    case 'save_delivery': {
+      const generation = agent?.generation;
+      const current = () => agent?.child && agent.generation === generation && !transition && !quitting;
+      if (!current()) throw Error('请等项目连接完成后再保存。');
+      return reports.save({args, current, send: line => agent.send(line), choose: async (filename,ext) => {
+        const result = await dialog.showSaveDialog(win, { title: ext==='json' ? '导出验收标准' : '导出交付验收报告',
+          defaultPath: path.join(app.getPath('downloads'), filename),
+          filters: [{ name: ext==='json' ? 'Biscuit 验收标准' : '离线 HTML 报告', extensions: [ext] }] });
+        return result.canceled ? null : result.filePath;
+      }});
+    }
     case 'where_am_i': return workspace || options.workspace;
     case 'switch': return startAgent(args.dir);
     case 'upload': return uploadFile(workspace, args.name, args.data);
     case 'read_image': return new Uint8Array(await readBounded(workspace, args.path, MAX_IMAGE)).buffer;
     case 'list_files': return listFiles(workspace, args.path);
     case 'preview_file': return previewFile(workspace, args.path);
+    case 'client_list': return clients.list(workspace);
+    case 'client_start':
+      if (transition || !workspace || args.workspace !== workspace) throw Error('当前项目已改变，请重新打开。');
+      return clients.start(args.id, workspace, dimensions(args), args.inherit === true);
+    case 'client_write': return clients.write(args.id, args.data);
+    case 'client_resize': return clients.resize(args.id, dimensions(args));
+    case 'client_stop': return clients.stop(args.id);
     case 'open_url': {
       const url = new URL(args.url);
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error('只允许 http/https 链接');
@@ -240,11 +235,18 @@ ipcMain.handle('feiyu:command', async (event, command, args = {}) => {
       }
       return;
     case 'term_start': {
+      if (transition) throw new Error('工作台正在切换，请稍后再试');
       stopTerminal();
-      const cwd = await underRoot(workspace, args.cwd || '.');
+      const generation = terminalGeneration;
+      const rootDir = workspace;
+      const cwd = await underRoot(rootDir, args.cwd || '.');
+      if (!(await fsp.stat(cwd)).isDirectory()) throw new Error('终端起始位置必须是文件夹');
+      if (generation !== terminalGeneration || rootDir !== workspace) return;
       const pty = require('node-pty');
-      const command = process.platform === 'win32' ? (process.env.COMSPEC || 'cmd.exe') : (process.env.SHELL || '/bin/sh');
-      const child = pty.spawn(command, process.platform === 'win32' ? [] : ['-i'], {
+      const windows = process.platform === 'win32';
+      const command = windows ? (process.env.ComSpec ||
+        path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')) : (process.env.SHELL || '/bin/sh');
+      const child = pty.spawn(command, windows ? [] : ['-i'], {
         ...dimensions(args), cwd, name: 'xterm-256color', env: { ...process.env, TERM: 'xterm-256color' },
       });
       terminal = child;
@@ -270,10 +272,19 @@ options.workspace = pickWorkspace({ given: options.workspace, cwd: process.cwd()
 Menu.setApplicationMenu(null);
 win = new BrowserWindow({
   title: 'Biscuit', width: 1440, height: 920, minWidth: 800, minHeight: 560,
-  frame: false, backgroundColor: '#ffffff', show: false,
+  ...(windowsOverlay
+    ? { titleBarStyle: 'hidden', titleBarOverlay: titleOverlay(nativeTheme.shouldUseDarkColors, 44) }
+    : { frame: process.platform === 'win32' }),
+  backgroundColor: nativeTheme.shouldUseDarkColors ? '#141517' : '#FFFFFF', show: false,
   icon: path.join(here, '../dist/icon.png'),
   webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true },
 });
+for (const [event, visible] of [['hide', false], ['minimize', false], ['show', true], ['restore', true]]) {
+  win.on(event, () => emit('feiyu://window-visible', visible));
+}
+win.on('resize', refreshTitleOverlay);
+win.on('maximize', () => emit('feiyu://window-maximized', true));
+win.on('unmaximize', () => emit('feiyu://window-maximized', false));
 win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 win.webContents.on('will-navigate', event => event.preventDefault());
 win.webContents.on('will-attach-webview', event => event.preventDefault());
@@ -283,11 +294,12 @@ win.webContents.session.setPermissionCheckHandler(() => false);
 // visibilityState already reads "visible" then; the startup animation waits for this instead.
 shown = new Promise(resolve => win.once('show', () => resolve(true)));
 win.once('ready-to-show', () => win.show());
-win.webContents.on('render-process-gone', () => { stopTerminal(); void agent?.stop(); });
+win.webContents.on('render-process-gone', () => { clients.close(); stopTerminal(); void agent?.stop(); });
 app.on('before-quit', event => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  clients.close();
   stopTerminal();
   Promise.allSettled([agent?.stop(), staging && updateState.phase !== 'installing' ? fsp.rm(staging,{recursive:true,force:true}) : null]).finally(() => app.quit());
 });

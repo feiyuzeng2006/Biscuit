@@ -19,11 +19,10 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import time
 import uuid
+from functools import lru_cache
 
-from . import files
 from .taskstate import atomic_json, PersistenceError, TaskStore, workspace_id
 
 from . import native_history, provenance
@@ -99,11 +98,20 @@ def _first_words(messages) -> str:
             para.append(line)
         text = " ".join(" ".join(para).split())
         if text:
+            # A quote inserted at the start of a draft can occupy the entire
+            # sidebar. Prefer the task itself, only for expanded file mentions.
+            if text.startswith("@") and "\n\n（下面是用户用 @ 指的东西" in content:
+                while match := re.match(r'@(?:"([^"]+)"(:\d+(?:-\d+)?)?|(\S+))\s+', text):
+                    label = match[3] or match[1] + (match[2] or "")
+                    if "\n----- " + label + " -----\n" not in content:
+                        break
+                    text = text[match.end():]
             return text[:TITLE_CAP]
     return ""
 
 
 def save(workspace, agent, sid: str | None = None) -> None:
+    from .history_switch import route
     if getattr(agent, '_restore_error', False):
         raise PersistenceError('恢复受阻，禁止覆盖原会话')
     # Anthropic keeps system outside messages: a lone user message is real history.
@@ -133,6 +141,7 @@ def save(workspace, agent, sid: str | None = None) -> None:
         "verification_schema_version": 1,
         "verifications": agent.verifications.export() if hasattr(agent, "verifications") else None,
         "model": agent.name,
+        "history_route": route(b, agent.name),
         "style": agent.style,
         "mode": agent.mode,
         # 这段对话是哪个机器人开的 —— 不存的话切回来人格就没了，
@@ -164,6 +173,7 @@ def save(workspace, agent, sid: str | None = None) -> None:
         if os.path.exists(path):
             _read(path, strict=True)
         atomic_json(path, data)
+        _write_card(path, data)
     except PersistenceError:
         if store is not None:
             store.blocked = True
@@ -171,7 +181,6 @@ def save(workspace, agent, sid: str | None = None) -> None:
     finally:
         if temporary_store is not None:
             temporary_store.close()
-    _write_card(path, data)
     _prune(workspace)
 
 
@@ -216,58 +225,59 @@ def _read(path: str, strict=False) -> dict | None:
         if strict:
             raise PersistenceError('会话格式损坏或版本不支持，保留原件: ' + path)
         return None
-    # **messages 必须真的是个列表。** 只判真值的话 `{"messages": "坏了"}` 也算数，
-    # restore 会把这个字符串直接装进 backend.messages，下一次请求就是 400 ——
-    # 而那时候已经离这儿很远了，看着像"接口坏了"
-    return (data if isinstance(data, dict) and isinstance(data.get("messages"), list)
-            and data["messages"] else None)
+    return data
 
 
-def _journal_stub(workspace, sid):
+def _journal_stub(workspace, sid, *, directory=None):
     """Discovery only; locked restore validates pointer and all sidecars."""
-    directory = os.path.join(folder(workspace), sid)
-    if not _ID_OK.fullmatch(sid) or sid == LEGACY or not os.path.isdir(directory):
+    if not _ID_OK.fullmatch(sid) or sid == LEGACY:
         return None
-    if os.path.exists(_path(workspace, sid) + '.deleted'):
+    directory = directory or os.path.join(folder(workspace), sid)
+    if os.path.exists(directory + '.json.deleted'):
         return None
-    names = os.listdir(directory)
-    if 'active.json' not in names and not any(n.endswith('.task.json') for n in names):
+    try:
+        names = os.listdir(directory)
+        if 'active.json' not in names and not any(n.endswith('.task.json') for n in names):
+            return None
+        saved = os.stat(directory).st_mtime
+    except OSError:
         return None
     return dict(schema_version=1, session_id=sid, id=sid, messages=[],
-                journal_only=True, model='', title='任务 journal（可恢复核对）',
-                saved_at=os.stat(directory).st_mtime)
+                journal_only=True, model='', title='任务 journal（可恢复核对）', saved_at=saved)
+
+
+def _summaries(workspace, *, include_journals=True):
+    here = folder(workspace)
+    directories = []
+    known = set()
+    try:
+        with os.scandir(here) as entries:
+            for entry in entries:
+                name = entry.name
+                if name.endswith(".json") and not name.endswith(CARD_SUFFIX):
+                    sid = name[:-5]
+                    row = _summary_for(entry.path, sid)
+                    if row is not None:
+                        known.add(sid)
+                        yield row
+                elif include_journals and _ID_OK.fullmatch(name) and entry.is_dir():
+                    directories.append(entry)
+    except OSError:
+        pass
+    for entry in directories:
+        if entry.name not in known:
+            stub = _journal_stub(workspace, entry.name, directory=entry.path)
+            if stub:
+                yield _summary(entry.name, stub)
+    old = _summary_for(_legacy_path(workspace), LEGACY)
+    if old is not None:
+        yield old
 
 
 def listing(workspace, *, include_journals=True) -> list[dict]:
-    """这个工作目录下的历史对话，**新的在前** 只出摘要，不出正文
-
-    正文动辄几十万字，侧边栏用不上；点开某一条的时候再 `load()`。
-    """
-    rows = []
-    try:
-        names = os.listdir(folder(workspace))
-    except OSError:
-        names = []
-    for name in names:
-        if not name.endswith(".json") or name.endswith(CARD_SUFFIX):
-            continue
-        path = os.path.join(folder(workspace), name)
-        # 先看小卡片：拿一行标题不该把整份对话原文都解析一遍
-        data = _card(path) or _read(path)
-        if data:
-            rows.append(_summary(name[:-5], data))
-    if include_journals:
-        known = {r['id'] for r in rows}
-        for sid in names:
-            if sid not in known:
-                stub = _journal_stub(workspace, sid)
-                if stub:
-                    rows.append(_summary(sid, stub))
-    old = _read(_legacy_path(workspace))
-    if old:
-        rows.append(_summary(LEGACY, old))
-    rows.sort(key=lambda r: r["saved_at"], reverse=True)
-    return rows
+    """列出会话摘要，按保存时间从新到旧排列。"""
+    rows = _summaries(workspace, include_journals=include_journals)
+    return [dict(row) for row in sorted(rows, key=lambda r: r["saved_at"], reverse=True)]
 
 
 def _num(value, fallback: float = 0.0) -> float:
@@ -314,12 +324,13 @@ def _write_card(path: str, data: dict) -> None:
     只为了拿一行标题。实测 40 份长会话（96 MB）画一次侧边栏要 131 ms，
     而这个函数每开一段新会话、每切一次都要跑。卡片只有几百字节。
 
-    卡片是**派生数据**，坏了 / 没有 / 过期都退回读整份（见 `_card`），
+    卡片是**派生数据**，坏了 / 没有 / 过期都退回读整份，
     所以它不是新的一份真相，只是缓存。
     """
     card = {"id": data.get("id"), "model": data.get("model", ""),
             "title": data.get("title") or _first_words(data.get("messages")) or "",
-            "count": len(data.get("messages", [])), "saved_at": data.get("saved_at", 0)}
+            "count": len(data.get("messages", [])), "saved_at": data.get("saved_at", 0),
+            "snapshot_stamp": _stamp(path)}
     try:
         fd = os.open(_card_path(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -328,42 +339,76 @@ def _write_card(path: str, data: dict) -> None:
         pass
 
 
-def _card(path: str) -> dict | None:
-    """读那张小卡片 **比存盘旧就当没有**——存盘才是真相，卡片只是缓存 """
-    card_at = _card_path(path)
+def _stamp(path):
     try:
-        if os.path.getmtime(card_at) < os.path.getmtime(path):
-            return None
-        with open(card_at, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        st = os.stat(path)
+        return st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_dev, st.st_ino
+    except OSError:
         return None
-    return data if isinstance(data, dict) and data.get("saved_at") else None
+
+
+@lru_cache(maxsize=256)
+def _cached_summary(path, sid, snapshot_stamp, card_stamp):
+    data = None
+    if card_stamp is not None and card_stamp[0] >= snapshot_stamp[0]:
+        try:
+            with open(_card_path(path), encoding="utf-8") as stream:
+                card = json.load(stream)
+            if (isinstance(card, dict) and card.get("saved_at") and
+                    card.get("snapshot_stamp", list(snapshot_stamp)) == list(snapshot_stamp)):
+                data = card
+        except (OSError, ValueError):
+            pass
+    data = data or _read(path)
+    if data is None:
+        # A transient read failure should be retried even if the file is unchanged.
+        raise FileNotFoundError(path)
+    return _summary(sid, data)
+
+
+def _summary_for(path, sid):
+    stamp = _stamp(path)
+    if stamp is None:
+        return None
+    card_stamp = None if sid == LEGACY else _stamp(_card_path(path))
+    try:
+        return _cached_summary(path, sid, stamp, card_stamp)
+    except FileNotFoundError:
+        return None
 
 
 def load(workspace, sid: str | None = None) -> dict | None:
-    """不给 sid 就读最近的一份 """
+    """不给 sid 就读最近的一份。"""
+    if sid is None:
+        return load_latest(workspace)[1]
     if sid == LEGACY:
         return _read(_legacy_path(workspace), strict=True)
+    if not _ID_OK.match(sid):
+        return None
+    return _read(_path(workspace, sid), strict=True) or _journal_stub(workspace, sid)
+
+
+def load_latest(workspace):
+    """Return the selected id and snapshot from the same discovery pass."""
+    sid = latest_id(workspace)
     if sid is not None:
-        if not _ID_OK.match(sid):
-            return None
-        return _read(_path(workspace, sid), strict=True) or _journal_stub(workspace, sid)
-    rows = listing(workspace)
-    if not rows:
-        try:
-            candidates = [n for n in os.listdir(folder(workspace)) if n.endswith('.json') and not n.endswith(CARD_SUFFIX)]
-        except FileNotFoundError:
-            candidates = []
-        if candidates:
-            return _read(os.path.join(folder(workspace), sorted(candidates)[-1]), strict=True)
-        return _read(_legacy_path(workspace), strict=True)
-    return load(workspace, rows[0]["id"])
+        return sid, load(workspace, sid)
+    # Preserve the explicit error when only damaged snapshots remain.
+    here = folder(workspace)
+    try:
+        candidates = [n for n in os.listdir(here) if n.endswith('.json') and not n.endswith(CARD_SUFFIX)]
+    except FileNotFoundError:
+        candidates = []
+    if candidates:
+        name = max(candidates)
+        return name[:-5], _read(os.path.join(here, name), strict=True)
+    old = _read(_legacy_path(workspace), strict=True)
+    return (LEGACY if old else None), old
 
 
 def latest_id(workspace) -> str | None:
-    rows = listing(workspace)
-    return rows[0]["id"] if rows else None
+    row = max(_summaries(workspace), key=lambda r: r["saved_at"], default=None)
+    return row["id"] if row else None
 
 
 def drop(workspace, sid: str | None = None) -> None:

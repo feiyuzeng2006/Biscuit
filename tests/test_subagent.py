@@ -5,6 +5,7 @@
 **用量照样算钱**（看不见的开销比看得见的更危险）
 """
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -67,7 +68,7 @@ class TestToolset(unittest.TestCase):
     def test_只有只读四件(self):
         # 不带 web_fetch：子 agent 跑在工作线程里没法要确认，
         # 而且那是「读了网页然后被诱导去干别的」的注入路径
-        self.assertEqual(subagent.TOOLS, ("read_file", "list_files", "search", "symbol"))
+        self.assertEqual(subagent.TOOLS, ("read_file", "list_files", "search", "code_map", "git"))
 
     def test_这几个都真实存在(self):
         names = {s["name"] for s in TOOL_SCHEMAS}
@@ -84,6 +85,41 @@ class TestToolset(unittest.TestCase):
 
 
 class TestRun(Base):
+    def test_git_actions_and_arguments_are_read_only(self):
+        from feiyu import providers
+
+        captured = {}
+        def git(*args):
+            return subprocess.check_output(["git", "-c", "user.name=Test", "-c",
+                                            "user.email=test@example.invalid", *args], cwd=self.root)
+
+        git("init", "-q")
+        git("add", "a.py")
+        git("commit", "-qm", "initial")
+        initial = git("rev-parse", "HEAD")
+        calls = [call("status", "git", action="status"), call("log", "git", action="log"),
+                 call("diff", "git", action="diff", staged=True),
+                 call("show", "git", action="show", revision="HEAD"),
+                 call("blame", "git", action="blame", paths=["a.py"]),
+                 call("branch", "git", action="branch"),
+                 call("commit", "git", action="commit", message="forbidden"),
+                 call("delete", "git", action="branch", flags=["-D", "main"]),
+                 call("option", "git", action="show", revision="--output=out")]
+        def build(_entry, **kwargs):
+            captured.update(kwargs)
+            return FakeSub([("", calls), ("done", [])])
+
+        with unittest.mock.patch.object(providers, "build_backend", build):
+            subagent.run("查历史", entry={}, workspace=self.root)
+
+        schema = next(tool for tool in captured["tools"] if tool["name"] == "git")["input_schema"]
+        self.assertEqual(set(schema["properties"]["action"]["enum"]), set(subagent.GIT_READ))
+        self.assertFalse(schema["additionalProperties"])
+        outputs = [m for m in FakeSub.made[-1].messages if m["role"] == "tool"]
+        self.assertEqual([m["content"].startswith("错误: ") for m in outputs], [False] * 6 + [True] * 3)
+        self.assertEqual(git("rev-parse", "HEAD"), initial)
+        self.assertFalse((self.root / "out").exists())
+
     def test_把结论带回来(self):
         self.fake_sub([("超时处理在 a.py:2", [])])
         report, lines, used = subagent.run(
@@ -256,39 +292,3 @@ class TestInLoop(Base):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class TestSharedLsp(Base):
-    """symbol 走主 Toolbox 的语言服务器：一个子 agent 一个 Toolbox，各起一个进程太贵 """
-
-    def test_传进来的客户端真被用上(self):
-        from feiyu.tools import Toolbox
-        seen = {}
-        real = Toolbox.run
-
-        def run(box, name, args):
-            if name == "symbol":
-                seen["lsp"] = box.lsp
-                return ToolResult("没装", is_error=True)
-            return real(box, name, args)
-        Toolbox.run = run
-        self.addCleanup(lambda: setattr(Toolbox, "run", real))
-        self.fake_sub([("看", [ToolCall("s", "symbol", {"action": "references", "path": "a.py",
-                                                       "name": "handle"})]), ("完", [])])
-        spy = object()
-        subagent.run("handle 在哪被调用", entry={"model": "m", "key": "k"},
-                     workspace=self.root, lsp=spy)
-        self.assertIs(seen.get("lsp"), spy)
-
-    def test_主_agent_派活时把自己的传过去(self):
-        self.fake_sub([("完", [])])
-        got = {}
-        real = subagent.run
-
-        def spy(prompt, **kw):
-            got.update(kw)
-            return real(prompt, **kw)
-        agent_mod.subagent_mod.run = spy
-        self.addCleanup(lambda: setattr(agent_mod.subagent_mod, "run", real))
-        self.agent._spawn("问题")
-        self.assertIs(got.get("lsp"), self.agent.toolbox.lsp)

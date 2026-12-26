@@ -35,4 +35,3 @@ with tempfile.TemporaryDirectory(prefix='feiyu shell ') as directory:
         print('PASS: installed bundled bash, Git and utilities work without system Git')
     finally:
         box.shell_reset()
-        box.lsp.close()

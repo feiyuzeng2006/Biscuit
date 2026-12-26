@@ -5,6 +5,7 @@ import os
 import stat
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from feiyu import trace
 
@@ -76,11 +77,24 @@ class TestWrite(Base):
 
     def test_写不进去也不抛异常(self):
         # 目录建不出来时必须安静地放弃，不能把正在干的活带崩
-        trace.DIR = "/proc/绝对建不出来的目录"
-        trace.Trace("/ws").write("tool", name="bash")
+        log = trace.Trace("/ws")
+        # 用普通文件挡住目录，不依赖 /proc 或当前用户的写权限。
+        with tempfile.NamedTemporaryFile(dir=self.tmp.name) as blocker:
+            with patch.object(trace, "DIR", os.path.join(blocker.name, "logs")):
+                log.write("tool", name="bash")
+                self.assertFalse(os.path.exists(trace.today_path()))
+            self.assertEqual(blocker.read(), b"")
+        log.write("after")
+        self.assertTrue(os.path.isfile(trace.today_path()))
+        self.assertEqual([row["kind"] for row in self.rows()], ["after"])
 
     def test_塞不进_json_的值也不崩(self):
-        trace.Trace("/ws").write("tool", args={"x": object()})
+        log = trace.Trace("/ws")
+        log.write("tool", args={"x": object()})
+        self.assertEqual(trace.read(workspace="/ws"), [])
+        log.write("after")
+        self.assertTrue(os.path.isfile(trace.today_path()))
+        self.assertEqual([row["kind"] for row in self.rows()], ["after"])
 
 
 class TestRead(Base):

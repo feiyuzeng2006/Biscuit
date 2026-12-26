@@ -33,7 +33,6 @@ clone 一个仓库，里面的技能就能往它的上下文里塞指令，跟�
 import hashlib
 import os
 import re
-import zipfile
 
 from . import files
 
@@ -201,6 +200,8 @@ def _unpack_zips(folder: str) -> list[str]:
         target = os.path.join(folder, stem)
         if os.path.exists(target):
             continue                      # 解过了，别覆盖用户后来改的东西
+        import zipfile
+
         try:
             with zipfile.ZipFile(os.path.join(folder, entry)) as bundle:
                 rows = bundle.infolist()

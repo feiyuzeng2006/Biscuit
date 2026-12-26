@@ -3,7 +3,7 @@ import ctypes as C
 from ctypes import wintypes as W
 from contextlib import contextmanager
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import msvcrt
 
 K = C.WinDLL('kernel32', use_last_error=True)
@@ -19,6 +19,8 @@ close = bind(K, 'CloseHandle', [W.HANDLE])
 move = bind(K, 'MoveFileExW', [W.LPCWSTR, W.LPCWSTR, W.DWORD])
 mkdir = bind(K, 'CreateDirectoryW', [W.LPCWSTR, W.LPVOID])
 free = bind(K, 'LocalFree', [W.LPVOID], W.LPVOID)
+volume = bind(K, 'GetVolumeInformationW', [W.LPCWSTR, W.LPWSTR, W.DWORD, W.LPVOID, W.LPVOID, W.LPVOID, W.LPWSTR, W.DWORD])
+drive_type = bind(K, 'GetDriveTypeW', [W.LPCWSTR], W.UINT)
 class Info(C.Structure):
     _fields_ = [('attrs', W.DWORD), ('created', W.FILETIME), ('accessed', W.FILETIME),
                 ('written', W.FILETIME), ('volume', W.DWORD), ('size_hi', W.DWORD),
@@ -53,6 +55,9 @@ def open_handle(path, access=0x80000000, share=1, disposition=3):
         raise
 
 def canonical(path):
+    supplied = PureWindowsPath(path)
+    if supplied.drive and not supplied.root:
+        raise ValueError('drive-relative Windows path refused')
     value = os.path.abspath(path)
     p = Path(value)
     if not p.drive or len(p.drive) != 2 or p.drive[1] != ':' or ':' in value[2:]:
@@ -60,9 +65,7 @@ def canonical(path):
     if any(x.endswith((' ', '.')) for x in p.parts[1:]):
         raise ValueError('ambiguous Windows path')
     fs = C.create_unicode_buffer(32)
-    volume = bind(K, 'GetVolumeInformationW', [W.LPCWSTR, W.LPWSTR, W.DWORD, W.LPVOID, W.LPVOID, W.LPVOID, W.LPWSTR, W.DWORD])
     checked(volume(p.anchor, None, 0, None, None, None, fs, len(fs)))
-    drive_type = bind(K, 'GetDriveTypeW', [W.LPCWSTR], W.UINT)
     if fs.value != 'NTFS' or drive_type(p.anchor) != 3:
         raise ValueError('storage requires local fixed NTFS')
     return p

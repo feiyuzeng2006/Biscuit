@@ -68,7 +68,7 @@ DEFAULT_BUDGET = 0.5
 MIN_PY = (3, 10)
 # 从宿主机转发进容器的 A/B 开关（为什么要转发见 `run()` 里那段）
 # **feiyu 那边每加一个开关，这里就得跟着加一个** —— 漏了不报错，两档跑出来一模一样
-AB_SWITCHES = ("FEIYU_ASSIST", "FEIYU_SYNTAX_CHECK", "FEIYU_REPRODUCE", "FEIYU_OUTLINE",
+AB_SWITCHES = ("FEIYU_ASSIST", "FEIYU_SYNTAX_CHECK", "FEIYU_REPRODUCE",
                "FEIYU_REWRITE_HINT", "FEIYU_DEADLINE_HINT")
 # 容器里可能是哪家的包管理器，以及同一样东西在各家叫什么名字
 PKG_MANAGERS = (

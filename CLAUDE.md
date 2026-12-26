@@ -1,7 +1,7 @@
 # Feiyu Agent — 给 Claude 的项目约定
 
 跑在终端里的编程 agent。约 14900 行 Python，无框架。
-另有一个桌面端（`desktop/`，0.80.3 起是 Electron + 原生前端，旧 Tauri 源码还留着），入口是 `feiyu-desktop`。
+另有一个桌面端（`desktop/`，0.80.3 起是 Electron + 原生前端），入口是 `feiyu-desktop`。
 
 verify: .venv/bin/python -m unittest discover -s tests -t .
 
@@ -33,23 +33,17 @@ verify: .venv/bin/python -m unittest discover -s tests -t .
 | `feiyu/serve.py` | `--serve`：把 agent 挂在 stdio 上说行 JSON，给网页端用 |
 | `desktop/electron/` | feiyu-desktop（0.80.3 起）：Electron 主进程监管 `feiyu --serve`，preload 只暴露白名单 invoke / listen；文件读取和 pty 也在这儿 |
 | `desktop/renderer/` | React 文件树 / 预览面板（`Ctrl Shift E`）；聊天界面仍是 `desktop/ui/app.js`，`scripts/build.mjs` 拼进 `dist/` |
-| `desktop/src/main.rs` | 旧 Tauri 窗口，留作兼容，安装和打包已不走它 |
-| `desktop/src/pathguard.rs` | 外面给的路径必须落在工作区里，两个二进制共用一份 |
-| `desktop/src/devserver.rs` | **只给测试用**的静态服务（Tauri 没 CDP，夹具接不上去），不是产品 |
 | `desktop/ui/` | 前端（index.html / app.css / app.js / logo.svg），无框架无依赖 |
 | `feiyu/todo.py` | 任务清单的状态与校验（渲染在 ui，工具在 tools） |
 | `dev/fuzz_serve.py` | 往 `--serve` 灌畸形消息和垃圾参数，看它活不活得下来 |
 | `desktop/dev/fuzz_ui.mjs` | 往前端灌畸形事件，看 `handle()` 抛不抛、那道 catch 兜不兜得住 |
-| `desktop/dev/webkit.py` | 在 **WebKitGTK**（产品那个引擎）里离屏量滚动 / 布局 / 过渡 —— Chrome 那套夹具量不出引擎差异（0.80.0） |
 | `feiyu/subagent.py` | 子 agent：独立后端 + 只读工具集，只带结论回来 |
 | `feiyu/sandbox.py` | bash 沙箱（bubblewrap），三档 off / workspace / strict |
 | `feiyu/files.py` | 记住看过的文件版本，写之前对一次，别盖掉没看见的改动；`IGNORE_DIRS` 也在这儿 |
 | `feiyu/history.py` | 历史瘦身：把过期或过长的工具结果换成一行说明 |
-| `feiyu/progress.py` | 上次在这个目录干到哪了（跟 memory 分开，会过期） |
 | `feiyu/jobs.py` | 挂在后台跑的 bash 命令：收输出、报结束、杀进程组 |
 | `feiyu/images.py` | 图片缩到上限之内再 base64，只有 read_file 用 |
 | `feiyu/mentions.py` | `@路径`：认哪些、贴什么、补全给什么（终端和桌面端共用） |
-| `feiyu/lessons.py` | 同一件事栽第二次时当场提醒换做法，缓过来之后引导 remember |
 | `ui.MarkdownStream` | 流式 markdown → (文本, 样式) 片段，Stream 上色 |
 
 **分层原则：`agent.py` 和 `tools.py` 只产出结构化事实**（`ToolResult.summary` / `.detail`），
@@ -59,10 +53,8 @@ verify: .venv/bin/python -m unittest discover -s tests -t .
 
 - **版本号每次改完就 bump**。单一真源是 `feiyu/__init__.py` 的 `__version__`，
   `pyproject.toml` 用 `[tool.setuptools.dynamic]` 读过来。小改动进 patch，加功能进 minor。
-- **桌面端那三处版本号手抄的，要跟着一起改**：`desktop/Cargo.toml`、
-  `desktop/Cargo.lock`（`feiyu-desktop` 那条）、`desktop/tauri.conf.json`。
-  漂了不报错，只是窗口状态栏显示错版本 —— 0.69.1 发现它们已经漂了两代，
-  现在 `tests/test_cli.py::TestVersionSync` 盯着。
+- Electron 版本通过 `desktop/package.json` 与 `desktop/package-lock.json` 跟随 Python。
+  `tests/test_cli.py::TestVersionSync` 检查两份文件与 npm 根包。
 - **README 有中英两份**（英文 `README.md` 是默认展示的那份，中文 `README.zh.md`），互相链接，改一份必须改另一份。
 - 不引新依赖来解决小问题。现有依赖只有 `anthropic`、`pillow`、`prompt_toolkit`，
   `openai` 是可选 extra。
@@ -71,6 +63,8 @@ verify: .venv/bin/python -m unittest discover -s tests -t .
   `PurePath.full_match`（3.13+）就这么把 `list_files` 在 3.12 上坏了一年多。
   拿不准就 `uv venv --python 3.11 /tmp/p311` 建一个跑一遍，二十秒的事。
 - 注释只写代码本身表达不了的约束，不要解释「这段在干什么」。
+
+> 本文后续版本记录中的早期桌面构建和浏览器夹具命令属于历史。当前桌面流程见 [desktop/README.md](desktop/README.md)。
 
 ## 改 ui.py 前必读
 
@@ -286,7 +280,7 @@ ods 还要处理 `number-columns-repeated`（连续空列会被压成一个单�
 `feiyu/subagent.py`。存在的**全部理由是上下文隔离**：实测一次派活，
 子 agent 烧 41579 token，主对话只涨 2284。改这块前先想清楚会不会破坏这一点。
 
-- **工具集限死 `TOOLS = (read_file, list_files, search, symbol)`**，三个性质捆在一起：
+- **工具集限死 `TOOLS = (read_file, list_files, search)`**，三个性质捆在一起：
   改不了东西 → 不需要中途要确认（它跑在工作线程里，读不了 stdin）→ 因此能进
   `PARALLEL_SAFE`。没有 `web_fetch` 也就掐掉了「读网页被诱导去干别的」这条注入路径。
   **想给它加工具前先确认这三条还成立。**
@@ -848,19 +842,6 @@ Provider returned error`，说什么都救不回来，一路撞到 25 轮上限�
   回"被拒绝"会让它停在原地反复问；现在回的是「自己挑一个合理的做法往下走，
   最后说明你按的是哪个假设」。用户按 esc 放弃也走这条。
 
-### progress：任务进度跟长期记忆刻意分开
-
-用户要的"记住任务"跟 `memory` 是冲突的 —— `memory` 明确排除「任务的过程和进展」，
-因为那种信息很快过时，被当成事实讲出来比不记更糟。所以另起 `feiyu/progress.py`，
-规矩正好相反：**整份替换、带时间戳、超过 `STALE_DAYS` 就不带、做完就删、
-进系统提示时明说"可能已经过时，先自己看一眼现在的代码"。**
-
-**它不是模型写的**：内容自动来自 `todo` 清单，`_finish` 里存（三条路径共同的收尾）。
-所以不像 `remember` 那样是一条跨会话的注入通道。
-`_refresh_system` 里**只在本次会话还没有自己的清单时才带** —— 有了新清单，
-旧的那份只会跟它打架。启动时带了旧进度要 `ui.notice` 说一声，
-不说的话下次开工它突然提起一件旧事，用户不知道这话是哪来的。
-
 ### 又一次栽在"光有工具 schema 模型不会用"上
 
 `remember` 从 0.14.0 起就存在，但 **`SYSTEM_PROMPT` 里一个字都没提过它**，
@@ -1177,28 +1158,6 @@ agent 要问话时阻塞整整十分钟，超时后静默停掉。trace 日志�
 - `keys.remove()` 删掉的那条正好是 helper 时要清掉，`keys.helper()` 也只认清单里
   还在的名字——不然 `_side_backend` 会拿一条不存在的配置去建客户端。
 
-## symbol 工具：最小 LSP 客户端（0.36.0）
-
-`feiyu/lsp.py`，stdio JSON-RPC，只做 `textDocument/definition` 和 `references`，
-不引依赖。`SERVERS` 按扩展名选服务器（这是工具表不是模型表，命令行多年没变），
-`which()` 除了 PATH 还找 `~/.local/share/nvim/mason/bin`。
-
-- **读 stdout 必须自己缓冲、`os.read`**：第一版用 `BufferedReader.read1(1)` 配 `select`，
-  Reader 把 fd 上的数据整段吸进自己的缓冲区，之后 `select` 看 fd 是空的就一直等，
-  明明消息已经到了 —— 表现是每次请求都 45 秒超时。
-- **服务器反过来发的请求（注册能力、要配置）一律回 `null`**，不回它会等着，我们也在等。
-- **冷启动时 references 要先等 `WARMUP`**：实测 pyright 0 秒 1 处、0.5 秒后 3 处。
-  它是异步分析整个目录的，早问只报当前文件里的 —— 漏引用比慢一秒糟得多。
-  definition 不用等，跨文件也是当场解析。
-- 每次请求前 `didOpen` / `didChange` 把文件当前内容喂过去，版本号递增；
-  服务器只信最新那份，模型刚改过的文件不用等它自己刷新。
-- 模型报得出名字和大概行号，报不准列号，所以 `find_position()` 拿名字做整词匹配算位置。
-- 进 `PARALLEL_SAFE`（`Client.request` 有锁）、出厂 `Symbol(*)` 放行、
-  `_finish` 里 `toolbox.lsp.close()` 杀进程组。**没进子 agent 的工具集**：
-  每个子 agent 一个 Toolbox 就是一个服务器进程，先不给。
-- 没装服务器要明说并指回 search，测试里有一条盯着；真打 pyright 的用例
-  `skipUnless(lsp.which(...))`，跟沙箱那几条一个套路。
-
 ## verify 失败先给要点（0.37.0）
 
 `feiyu/verify.py` 的 `digest()`：从测试 / 编译输出里抠「谁挂了、为什么、在哪行」，
@@ -1390,15 +1349,6 @@ anthropic 直连的 `cache_creation_input_tokens` 原来并进 miss 按输入价
 用例把两个方向都盯着。**口径别再说成"防 DNS rebinding"**：这个检查在 urllib 自己解析之前
 跑，本来就有 TOCTOU，它防的是「模型被网页内容诱导去抓内网地址」这一种，不是恶意 DNS。
 
-### `symbol` 一次都没被调用过
-
-全时段 0 次（同期 `search` 7 次、`bash` 187 次）。`_symbol_hint()`：`search` 的 regex 是个
-**光秃秃的标识符**（`_BARE_NAME`，没有任何正则记号、三字符起）且有命中、且命中的第一个文件
-**装了对应的语言服务器**时，提一句 symbol——三个条件缺一不可，没装服务器提了也是白提。
-
-`_first_hit_path()` **只认匹配行**（`路径:行号:`），不认带 context 时的上下文行
-（`路径-行号-`）：路径里本来就可能有 `-`，按 `-` 切 `my-file.py` 会切成 `my`。
-
 ### 顺带
 
 - `Toolbox.hinted` 从 `bool` 变成 `set[str]`，走 `_hint_once(kind)`。提示不止一种了，
@@ -1571,7 +1521,7 @@ Origin 缺失或为 `null` 一律拒（浏览器发 WS 时**一定**带 Origin�
 **ctrl-c 会甩一页 traceback。** SIGINT 是发给整个前台进程组的，`feiyu --serve`
 这个子进程也吃到一份，那一下正落在 `run()` 的 `inbox.get()` 上 —— 0.50.1 只把
 循环**体**包在 try 里，没包取消息那一行。而且它直接冲出 `serve()`，
-`_finish` 里那些清理（杀后台命令、关语言服务器和 MCP 进程）全跳过了。
+`_finish` 里那些清理（杀后台命令、关 MCP 进程）全跳过了。
 
 两边都改了，因为这是个竞态、只改一边不保险：
 - Python：`inbox.get()` 也接住 KeyboardInterrupt，静静返回 0 走正常收尾。
@@ -1803,7 +1753,7 @@ Mermaid + CodeMirror）。真正值钱的是它那份 360 行的 `DESIGN.md`—�
 
 ## MCP 客户端（0.44.0）
 
-`feiyu/mcp.py`。写法照 `lsp.py`（自己缓冲、`os.read`、服务器反向请求就地回），但
+`feiyu/mcp.py`。
 **MCP 的 stdio 是一行一个 JSON，不是 Content-Length**，两边的 `_read` 不能共用。
 
 （0.76.0 起还有一条 streamable-http 传输，见文末那节。下面这些跟传输无关，两种都适用。）
@@ -1868,13 +1818,6 @@ Mermaid + CodeMirror）。真正值钱的是它那份 360 行的 `DESIGN.md`—�
 
 顺带：`verify:` 改成 `.venv/bin/python`——系统 python 没装 prompt_toolkit，
 裸 `python` 跑出来是 23 个 ImportError，不是代码问题。
-
-## 子 agent 有 `symbol` 了（0.41.0）
-
-0.36.0 没给是因为「一个子 agent 一个 Toolbox 就是一个语言服务器进程」。解法是
-`subagent.run(lsp=)` 把主 Toolbox 的 `lsp.Pool` 传进去共用，不另起进程：`Client.request`
-有锁，`didOpen` 每次都喂当前文件内容，子 agent 和主对话看的是同一份。
-三个条件照旧成立：只读、不用中途确认、可并行。
 
 ## 出图（0.55.0）
 
@@ -2450,7 +2393,7 @@ localStorage，跟侧栏收放、置顶一样是**这个窗口自己的偏好**�
 认不出就返回一句能照着做的话，**绝不猜，绝不显示一个编的数**。
 
 这跟"不要写内置价格表"不冲突：那条禁的是**会过期的事实**（模型 id、单价），
-这张表记的是**接口形状**，跟 `lsp.SERVERS` 一类。真变了是整条失效显示"查不到"，
+这张表记的是**接口形状**。真变了是整条失效显示"查不到"，
 不会像过期价格那样给一个看着对其实错的数。
 
 ### 三条硬规矩
@@ -2553,7 +2496,7 @@ localStorage，跟侧栏收放、置顶一样是**这个窗口自己的偏好**�
 ### 1. 一条畸形消息能带走整个进程
 
 `{"op":"bot","do":"save","row":[1,2,3]}` → `{**row.get("row")}` TypeError →
-**整个 agent 没了**，连同后台命令、语言服务器、MCP 进程，用户那边只看到窗口不响应。
+**整个 agent 没了**，连同后台命令和 MCP 进程，用户那边只看到窗口不响应。
 
 0.50.1 把 reader 线程整个包起来过，但 `run()` 那个循环没有 —— 而它跑的才是
 真正干活的那几支。现在循环里除了 `KeyboardInterrupt` 还接 `Exception`：
@@ -3153,15 +3096,9 @@ openai 兼容那侧只在显式填过时才发 `reasoning_effort` —— 多数�
 而它 52 轮只盯着题面提到的 `core/validators.py`，方向对、改了一半，
 **从头到尾没看见那几个测试名**。
 
-### 写盘前语法检查 + `symbol outline`
+### 写盘前语法检查
 
-语法检查走 `ast.parse`（标准库，零成本），查的是"它刚把这文件写坏了"。
-`outline` 走 `documentSymbol` 出"类/函数 + 行号"，给 django / sympy 那种几千行的
-文件当路标 —— `READ_CAP = 1500` 一次读不完还很贵。骨架里**只留结构，不要参数和
-局部变量**：pyright 把它们也报成 symbol，几千行文件里那是几百条噪音。
-
-`lsp.py` 的 `request()` 补了第三个分支收通知：通知有 `method` 没有 `id`，
-原来两个分支都不 match，**被 `while True` 吃掉**。
+语法检查用标准库的 `ast.parse`，在写入后报告新引入的语法错误。
 
 ### 同一个二进制跑 A/B 的开关
 
@@ -3189,36 +3126,7 @@ openai 兼容那侧只在显式填过时才发 `reasoning_effort` —— 多数�
 `timeout` 能打断同步死循环（V8 的 TerminateExecution），所以死循环在夹具里
 表现为"超时"而不是"夹具自己也挂住"。
 
-## 0.69.0：shell 状态跨调用保持，以及把 0.68 的诊断撤掉
-
-### 1. 撤掉「写完报整个文件的 LSP 诊断」——A/B 量出来是负的
-
-0.68 在 `Toolbox._diagnose` 里把语言服务器的诊断并进了 tool_result。想法是
-「早知道错 = 少走弯路」。**拿 12 道 SWE-bench 配对 A/B 量了一遍，方向是反的**：
-
-| 中位 | 关 | 开 | |
-|---|---|---|---|
-| 轮数 | 42 | 64 | +53% |
-| token | 90.5 万 | 155.8 万 | +72% |
-| 花费 | | | +39% |
-
-解决率两边都 12/12，**11 道里 12 道轮数上升**（最惨 `django-16631` 44→87）。
-
-真实机制不是「早知道错 = 少走弯路」，是「**多告诉它一些它没问的事 = 多给它一些事做**」。
-整文件的诊断把它引去修它没造成的问题——大文件里早就存在的类型错、未定义名。
-当初特意设成「不标 `is_error`、只报文字」来防这个，**文字本身就足够带偏**。
-
-留下的是本地语法检查（`ast.parse`，标准库，零成本，查的是「它刚把这文件写坏了」，
-一定是它的锅）。取诊断那套（`diagnose` / `drain` / `self.diagnostics` / 两个常量）在 0.69.1 的
-体检里一并删了——没人调、没用例盯，`self.diagnostics` 还在只写不读地攒东西。
-**要重新接的话只报它改过的那几行**，那需要改动行号，跟原来那个整文件的签名不是一回事。
-`request()` 收通知那个分支留着，它修的是另一件事（通知没有 `id`，两个分支都不 match，
-会被 `while True` 吃掉）。
-`tests/test_tools.py` 里有一条 `test_不报语言服务器的诊断` 守着这个结论。
-
-**这轮最该记的教训不是诊断本身，是我动手前写下了「诊断是最大的一块」、
-然后直接实现了一整轮，没先用小样本验这个前提。** 零成本的自检做得很勤
-（判分链路那几个坑全是自检抓的），但对「这个改动有没有用」本身跳过了验证。
+## 0.69.0：shell 状态跨调用保持
 
 ### 2. `export` / `source` / 函数跨调用保持
 
@@ -3322,167 +3230,12 @@ set -e; cd sub; false →  同上
 说明"手写 ToolOutput"这个动作本身就是坑**：字段一多，抄漏一个不会报错。
 现在三处都有用例盯着。
 
-### 顺带清掉的死代码
-
-0.69.0 撤掉整文件诊断之后，`lsp.py` 里 `diagnose()` / `drain()` /
-`self.diagnostics` / `DIAGNOSE_WAIT` / `MAX_DIAGNOSTICS` 全没了调用者，
-而且没有任何用例盯着；`self.diagnostics` 还在只写不读地攒东西。一并删掉。
-`request()` 收通知那个分支留着，它修的是另一件事：通知有 `method` 没有 `id`，
-两个分支都不 match，会被 `while True` 吃掉。
-
 ### 一条方法上的教训
 
 给第 2 条做回退验证时，我用 `sed` 去拆掉哨兵检查，跑出来是**绿的**——
 我差点当成"这条用例没用"。实际是 `sed` 的模式压根没匹配上，改动没落地。
 **回退验证本身也要验证它真的改到了东西**，不然它给的是假的安心。
 后来改成 Python 里 `assert s.count(old) == 1` 再替换，立刻就红了。
-
-## 编辑器桥（0.71.0）
-
-`feiyu/ide.py`。agent 要改文件时，确认从终端搬到编辑器里的左右对照 diff。
-nvim 那端是 `~/.config/nvim/lua/feiyu_ide.lua`，VS Code 那端是
-`~/Projects/vscode-feiyu-ide`（扩展 `feiyu.feiyu-ide`）。**三边同一套协议，改一处要想到另两处。**
-
-### 为什么不照抄 Claude Code 的 WebSocket
-
-方向照抄了（**编辑器是 server、CLI 是 client**，lock 文件发现），协议没有：
-本项目硬规矩是不引新依赖，手搓 RFC 6455 的帧和掩码换不来任何东西，
-而 unix socket 两边都是原生的（nvim 有 `vim.uv`，VS Code 有 node 的 `net`）。
-行分隔 JSON 同理，不用自己数长度。顺带**一个 TCP 端口都不听** ——
-0.50.1 那三道门（令牌 / Origin / Host）在这儿一条都不需要。
-
-### 接缝在 `agent.approve`，`agent.py` 一个字没动
-
-`_gate` 里本来就有 `self.approve(call.name, call.input)` 这个回调，`__main__` 塞的是
-`ui.confirm`。现在塞的是「先问编辑器，它不管就走 ui.confirm」。**`args` 就是
-`call.input` 那个 dict 本身**（`_gate` 之后 `toolbox.run(call.name, call.input)` 拿的是同一个对象），
-所以「人在 diff 里改过右边」只要就地改它就生效，不用给工具开特殊路径：
-
-- `write_file` 换 `content`，**并且必须摘掉 `append`** —— 不摘会把整份内容再拼一遍；
-- `edit_file` 换成一处「整份换整份」的 `edits`（old_str 是当前全文，必然唯一匹配）。
-  盘上的内容在这中间被人改过的话 old_str 对不上、`edit_file` 照常报错，那正是该有的行为。
-
-只接 `write_file` / `edit_file`。bash、`git commit` 没有 diff 可开，照旧在终端确认。
-**`new == old` 或者 old_str 对不上时不开 diff** —— 那次调用本来就是空转或者会失败，
-白占一次确认。
-
-### 一条铁律：桥坏了不能影响 agent
-
-连不上、超时、编辑器崩了、回的不是 JSON、action 认不出 —— `route()` 一律返回 `None`，
-调用方退回终端确认。这类退路只在真出事时才走，最容易写完没人验过，所以
-`tests/test_ide.py` 里 `TestDegrades` 把每种坏法都跑一遍，
-**十五条承重行逐条做过回退验证**（拆掉哪一行，哪条用例红）。
-
-### 四个真踩到的坑
-
-**一、`sock.makefile()` 的缓冲读不能配 `settimeout`。** `_recv` 按秒分片等
-（好在编辑器被 kill 时不用等满十分钟），而第一次分片超时之后那个文件对象就废了，
-再 readline 直接抛 OSError → 判定成「编辑器断了」→ **每次都在 1.0 秒上返回 None**。
-假编辑器立刻回话，所以 43 条单测一条都没抓到；是 nvim 那边真按了一次 `ga` 才暴露的。
-现在自己按 `select` + `recv` 攒行。`TestSlowEditor` 那两条盯着它，
-**假编辑器要延迟回话才测得到这条路**（而且 ping 不能跟着延迟，那道超时只有 1.5 秒）。
-
-**二、nvim 侧 diff 的两块 buffer 不能都设 `acwrite`，而且 set_lines 之后要清 `modified`。**
-用户的 `init.lua` 开着 `'confirm'`，切窗口时 nvim 会弹「Save changes to …?」——
-**那个模态框把 libuv 的事件循环整个堵死**，表现是 feiyu 那边等到超时，而 headless
-下连那句提示都看不见。只有右边设 acwrite（要接 `:w` 当接受），左边保持 nofile。
-`settle` 关 tab 之前也要清一次 `modified`，不然人改过右边时 tabclose 又弹一次。
-
-**三、编辑器被 kill 时 `deactivate` / `VimLeavePre` 都不跑**，socket 文件会留在
-lock 目录里。lock 那份靠 `discover()` 的 pid 检查自愈，socket 那份现在一起清 ——
-**但只删 lock 目录里面的**：那个路径是从文件内容里读出来的，照着它删别处是另一回事。
-
-**四、VS Code 的面板不能拿裸命令名当 `shellPath`**（扩展 0.2.2 修）。
-`createTerminal({shellPath: "feiyu"})` **不过 shell**，是拿 VS Code 自己进程的 PATH
-去 execvp。从 GNOME 启动器点开的 VS Code 继承的是 systemd user 环境
-（`systemctl --user show-environment`），里头**没有 `~/.local/bin`** —— 用户的 PATH
-是在 `.zshrc` 里 export 的，那是交互式 shell 才读的文件。于是终端一创建就 ENOENT 死掉，
-而 `feiyuIde.panel` 是开关，下次按看见的是个死终端于是又建一个新的，
-**表现成「按了没反应」**。从终端敲 `code .` 起的窗口反倒是好的，所以它看着像时好时坏
-（扩展日志里的判据很干脆：连着几行「起了面板」而中间没有一次关掉 —— 开关命令
-每次都走了「建」那一支，说明每次终端都已经是死的）。
-现在 `lib/which.js` 解析成绝对路径再 spawn（设置 `feiyuIde.command` → PATH →
-`~/.local/bin/feiyu` → `.venv/bin/feiyu`），一份都找不到就弹报错**并且不建终端**。
-nvim 那端没这个问题：它 `jobstart` 走的是自己那个继承了 `.zshrc` 的 shell。
-
-### VS Code 面板的工作区（扩展 0.2.3）
-
-`@路径` 相对**面板起来时那个工作区**算（`mentions.py` 只认工作区里的真实相对路径），
-所以换项目就必须换一个 feiyu。越界时扩展重开面板到这个文件归属的工作区 ——
-包含它的那个根，嵌套取最里面的；一个根都不包含就退回它所在目录（`code 单个文件`）。
-**不静默重开**：面板里那个对话是有上下文的，杀掉它得人点一下；面板本来没活着就不问。
-顺带一个好处：多根工作区里第一次按 `<space>Fb` 从此落在文件自己那个根，不再是 `roots[0]`。
-
-lock 是按**工作区完全相同**匹配的，所以面板的工作区不在已登记的根里时要补一份，
-缺了那个 feiyu 就找不到本窗口。补的时候得先清上一批 —— lock 文件名按下标编号，
-数量变少时旧的会留成孤儿，**而它们指着同一个活 socket，别的 feiyu 照样连得上，
-看起来一切正常**。
-
-另外 `alt+y`/`alt+shift+y`/`alt+n` 要进用户 `settings.json` 的
-`terminal.integrated.commandsToSkipShell`，否则焦点在 feiyu 面板里时这三个键会被
-当字节灌进 prompt_toolkit 的输入区（而 `alt+space`(whichkey) 的 when 是
-`!terminalFocus`，`<space>Fy` 那条路同时也是断的）。keybinding 自带
-`when: feiyuIde.deciding`，只在真有 diff 等着决定时才截。
-
-### 0.71.1：`connect()` 一次不够，换成 `Link`
-
-0.71.0 在 `__main__` 里 `connect()` 一次就完事。**顺序反了整场就没有 diff**：
-先在终端里跑 feiyu、回头才打开 nvim（很常见），这个会话永远连不上。
-而且是**静默的** —— 「已连上 nvim」那句只在连上时打印，连不上什么都不说，
-人以为 diff 会开、实际一直在终端里按 y。编辑器中途重启、被 kill 同理。
-
-`ide.Link` 把「那一次连接」换成「每次要确认写操作时看一眼」：
-
-- **不轮询、没有后台线程。** 一次确认之间什么都不发生。
-- **节流 `RETRY`（5 秒）。** `discover()` 没有 lock 文件时立刻返回空，这条路几乎不花钱；
-  节流兜的是另一种：lock 在、但那个 socket 没人 accept，`connect()` 要在 `CONNECT`
-  上耗掉 1.5 秒。每次确认都撞一下这个的话，人能感觉到卡。
-- **`name not in DIFFABLE` 要先判。** 不然每次 bash 确认都去试重连 —— 而 bash
-  本来就没有 diff 可开，白花那 1.5 秒。
-- **`route()` 之后要再看一眼 `bridge.dead`。** 就是这一次把它用死的（编辑器关了），
-  等下一次确认再发现的话，「退回终端确认」那句就晚了一步。
-- **状态真的变了才 `on_change`**（连上给编辑器名、断了给 None）。不然每次重连失败
-  都要刷一句。`__main__` 拿它打印，所以 `ide.py` 不用 import `ui`。
-
-铁律照旧：`_ensure()` 整段在 `try` 里，`connect()` 自己没接住的异常这层兜着；
-`on_change` 炸了也不能把这次确认带走 —— 它只是打印一句提示。
-
-`TestLink` 七条，**逐条做过回退验证**（拆掉节流 / DIFFABLE 闸 / dead 复查 /
-两处 `except` / `__init__` 里那次连接 / 「已经连着就直接用」，各有一条用例变红）。
-外加真 nvim 跑了一遍「feiyu 先起 → 后开 nvim → 接上 → nvim 退出 → 放手」八条。
-
-**假编辑器夹具同时修了两处**（不修的话上面那条「编辑器重启」根本测不出来）：
-`Server.stop()` 以前只关 listen 那个 socket，已经 accept 出来的连接还在照常答话，
-于是「编辑器关了」的用例看到它若无其事地回 accept；而且**必须 `shutdown` 不能只
-`close`** —— 服务线程那边 `conn.makefile()` 另持一份 fd，只 close socket 对象
-底下的 fd 还开着，对面一点察觉不到。socket 文件名也改成带编号的，
-否则同一个测试里第二个假编辑器 bind 会撞 EADDRINUSE。
-顺带修了 `test_error_reply` 里那个内联假编辑器**会回 id 为 0 的通知**（协议说了别回），
-客户端那时往往已经收摊，write 撞 BrokenPipe —— 跑在 daemon 线程里，
-表现是测试全绿但屏幕上糊两条 traceback。
-
-### 验证方式
-
-单测（55 条）之外，这三样都跑过：
-
-```bash
-.venv/bin/python -m unittest tests.test_ide       # 55 条，3.11 / 3.12 / 3.14 各一遍
-cd ~/Projects/vscode-feiyu-ide && npm test        # 14 条纯逻辑（lib/protocol.js）
-```
-
-**真编辑器必须真跑一遍**，单测碰不到 `vscode.diff` / `nvim_open_win` 这一层：
-
-- nvim：`nvim --headless --listen <sock>` 起一个，`nvim --server … --remote-send ga`
-  走真实 keymap，七条路径（ga / gr / gA / 改完再接受 / 关 tab / `:w` / 超时）。
-- VS Code：`code --new-window --user-data-dir <临时> --extensions-dir ~/.vscode/extensions
-  --disable-workspace-trust <工作区>`。判据很干脆：`open_diff` **超时**说明 diff
-  真开起来了在等人，**立刻回 reject** 说明 `openDiff` 抛了。
-  `FEIYU_IDE_DEBUG=<文件>` 让扩展把日志也写进文件 —— Output 面板脚本看不见。
-
-跑 VS Code 判据时踩到的两条：**`--disable-workspace-trust` 不能省**（新 user-data-dir
-打开 `/tmp` 下的目录会进 Restricted Mode，扩展整个不跑）；**`code --wait` 起的实例
-不会自己退**，留着的话后面每次 `--new-window` 都被转发给它，看起来像「扩展没激活」——
-我为这个查了四轮。
 
 ## 0.70.0：接进 Terminal-Bench（Harbor）
 
@@ -4119,7 +3872,7 @@ Vercel Web Interface Guidelines（可打断、原点要对、只动 transform / 
 ## 0.79.0：升级一轮、claude.ai 的皮，和一次全面检查
 
 用户说「升级 feiyu-agent，UI 也美化一下，最后做个全面检查」。升级挑了四样（依赖 / 读侧边界 /
-记教训 / 拆 `FEIYU_ASSIST`）并问还有什么方向；UI 挑了「往 claude.ai 的观感靠」，**明确同意推翻
+拆 `FEIYU_ASSIST`）并问还有什么方向；UI 挑了「往 claude.ai 的观感靠」，**明确同意推翻
 「除图片外全是直角」和「主题只换调色板」两条**。
 
 **这一轮是在 git worktree 里做的。** 上一个会话起的 A/B 还在跑，而 tbench 适配器每道题都把
@@ -4194,25 +3947,9 @@ Vercel Web Interface Guidelines（可打断、原点要对、只动 transform / 
    出厂放行，**沙箱开着也挡不住**。读的那几样一律 `-c core.fsmonitor=false`，diff 加
    `--no-ext-diff --no-textconv`。用例里真的配了一个会建文件的 fsmonitor，撤掉加固那个文件就出现。
 
-### 四、记教训（`lessons.py`）
+### 五、评测开关
 
-0.30.0 时定的边界：**只到「记教训」为止**，不碰自己的代码和系统提示。
-
-- 同样的失败第二次：结果里说一句「别原样重试，先弄清楚为什么」；第三次：叫它停下来问人；
-  之后不再唠叨。缓过来之后（同一个工具在同一个对象上成了；bash 看的是同一个程序，
-  `pytest` 和 `.venv/bin/pytest` 算一个）提一句「项目特有的就 remember」，一段对话只说一次；
-  只读 / 计划模式和关掉了 remember 时不提（它会被拒，白碰一次壁）。
-- **「同一件事」认得很窄，宁可漏认不可错认**：bash 是同一条命令 + 输出的最后 600 字一样；
-  别的工具是同一个对象 + 同样的报错；数字一律抹成 `#` 再比（耗时、临时目录编号、行号每次都变）。
-  改完代码再跑测试、挂的换了一批，那是在往前走 —— 用例盯着这条不许说话。
-- trace 里 `stumble` / `lesson_nudge` 两种事件，以后 A/B 量它有没有用就看这两个数。
-
-### 五、`FEIYU_ASSIST` 拆成三个开关
-
-`FEIYU_SYNTAX_CHECK` / `FEIYU_REPRODUCE` / `FEIYU_OUTLINE`，总闸照旧。**总闸以前多摘了一样**：
-它把整个 symbol 工具拿掉了，连 0.36.0 就有的 definition / references 一起。现在总闸 = 三个分开关
-都关，只摘 outline（enum 去掉、说明里一个字都不许提 —— 提了它会去调，白花一轮）。
-**拿 FEIYU_ASSIST=off 跟 0.79.0 之前的存档比时记着这条。**
+`FEIYU_SYNTAX_CHECK` 和 `FEIYU_REPRODUCE` 分别控制语法检查和复现，`FEIYU_ASSIST=off` 同时关闭两项。
 
 转发名单抽成 `tbench.AB_SWITCHES`，`test_tbench` 从 feiyu 的源码里抠出所有开关名、从适配器
 源码里（`ast`，它 import harbor 进不了主用例集）抠出名单，漏一个就红 —— 0.73.0 那个坑的守卫。
@@ -4256,12 +3993,9 @@ adaptive thinking —— 老 SDK 装上去不报版本冲突，第一轮请求�
   的 strut 撑，`<code>` 的 20px 压不低它），四行错开半行；修了行高还剩恒定 4px，是 `<pre>` 自己的
   字（15px 浏览器默认等宽）跟 13px 的 `<code>` 按基线对齐推下来的。**夹具比的是两个元素的
   `line-height` 属性**，那俩一直相等，绿了三个版本。现在量最后一个行号和最后一行代码的顶边。
-- `lsp.Client.close()` 只 kill 不 wait、不关管道：留僵尸，`Pool.get` 碰到「死了就重起」时旧的
-  连 close 都没调 —— `--serve` 跑一整天，语言服务器死一次漏一对 fd。
-- `ide.connect()` 连不上的那个 socket 没关（挨个试编辑器，每失败一个漏一个）。
 - `HTTPError` 没关：tools.py 三处（抓网页、Firecrawl、出图）和 credits.py。抽了 `_error_body`，
   顺带让「读报错正文时连接断了」不再用一个 OSError 顶替掉真正的报错。
-- 测试这边：ResourceWarning **从 74 条清到 0**（大头是上面那个 lsp；还有 HTTPServer 没
+- 测试这边：ResourceWarning **从 74 条清到 0**（包括 HTTPServer 没
   `server_close`、中途重调 `setUp` 盖掉的临时目录、没 `with` 的 open）；SWE-bench 那两条在
   没有数据集缓存的新检出上直接 FileNotFoundError，改成跳过；一条用例往真 stdout 上打「再说」；
   `test_sandbox.py` 的 `if __name__` 夹在文件中间；测试里 12 个没用的 import。
@@ -4273,7 +4007,7 @@ Python 1475 条（3.14 和 3.10 都过）、Rust 22 条、`feiyu-desktop` 编得
 （含新的皮那一节）、`input.mjs` 85/85、`fuzz_ui` 102 条、`md_check` 全过、`sessions.mjs` 8/8、
 `fuzz_serve` 32 + 115 条、pty 夹具默认和 anthropic 两个主题都拍过。每一样新东西都做了回退验证
 （撤掉改动，新用例得真的红）：缓存断点 10 条、拆开关 9 条、沙箱加固 14 条、钉 PATH 1 条、
-git 加固 2 条、记教训 8 条（另外 9 条是「不该说话」的护栏，本来就两头都绿）、夹具的行号断言
+git 加固 2 条、夹具的行号断言
 （撤掉修复后默认 15px / 皮里 29px 错开）。
 
 `shoot.mjs` 跑之前 devserver 要重编（`include_str!` 把 ui/ 编进二进制）；这轮拍皮用的是
@@ -4874,7 +4608,7 @@ nano-banana-pro $0.134、gpt-5.4-image-2 $0.006，有的吃参考图有的不吃
 - **加模型：内置接口地址 + 现场拉模型清单。** 表单最上面一排接口（OpenRouter / DeepSeek / Kimi /
   通义千问 / 硅基流动 / OpenAI / Anthropic），点一下填好接口地址和类型；贴上 key 之后从那家的
   `/models` 现场拉清单，打字筛、点一个就把模型 id、名字、上下文上限填上。
-  **这跟「不内置厂商表」那条不冲突**：内置的只有地址（多年不变，跟 `credits._BY_HOST`、`lsp.SERVERS`
+  **这跟「不内置厂商表」那条不冲突**：内置的只有地址（多年不变，跟 `credits._BY_HOST`
   一类），模型 id 和价格照旧一个不写进代码 —— 那正是退役得勤的东西，所以每次现问。
 - **`providers.list_models` 的几条规矩**：不跟重定向（urllib 跟过去会把 Authorization / x-api-key
   原样带到新 host 上）；只认 http/https；key 里混进全角或空白先拦（HTTP 头只能是 latin-1，

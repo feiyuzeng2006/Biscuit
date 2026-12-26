@@ -1,6 +1,6 @@
 """Windows anonymous pipes: poll reads and cancel synchronous writer I/O.
 
-No pipe helper is shared with LSP. CancelSynchronousIo is available since Vista;
+CancelSynchronousIo is available since Vista;
 3.10's os.set_blocking does not support Windows pipes.
 """
 import ctypes

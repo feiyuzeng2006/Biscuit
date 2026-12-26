@@ -8,7 +8,6 @@ class ContextLayers:
     project: str = ''
     task: str = ''
     evidence: str = ''
-    recall: str = ''
 
     @property
     def stable(self):
@@ -16,7 +15,7 @@ class ContextLayers:
 
     @property
     def volatile(self):
-        return self.task + self.evidence + self.recall
+        return self.task + self.evidence
 
     def apply(self, backend):
         setter = getattr(backend, 'set_context', None)

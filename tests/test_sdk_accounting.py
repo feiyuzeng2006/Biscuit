@@ -229,7 +229,6 @@ class SDKAccounting(unittest.TestCase):
         from feiyu.agent import Feiyu
         restored = Feiyu(self.root)
         self.addCleanup(lambda: restored._task_store and restored._task_store.close())
-        self.addCleanup(restored.toolbox.lsp.close)
         with patch.object(restored, 'use_model', side_effect=lambda name: setattr(restored, 'backend', b) or True):
             self.assertTrue(restored.restore(data))
         self.assertIsNone(restored.cost)

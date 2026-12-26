@@ -1,4 +1,5 @@
 """get.sh：一行装好发布版。假的 AppImage、假的 curl，不出网。"""
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -27,21 +28,23 @@ printf '[Desktop Entry]\nName=Feiyu\nStartupWMClass=feiyu\n' > $r/feiyu.desktop
 FAKE_CURL = r'''#!/usr/bin/env bash
 url="${@: -1}"
 case "$url" in
-  https://api.github.com/repos/feiyuceng06-prog/Biscuit/releases/latest)
-    [ "${FAKE_API_FAIL:-}" = 1 ] && exit 22
-    printf '{"assets":[{"name":"x.deb","browser_download_url":"https://github.com/o/r/releases/download/desktop-v9.5.0/x.deb"},'
-    printf '{"browser_download_url":"https://github.com/o/r/releases/download/desktop-v9.5.0/%s-9.5.0.AppImage"}]}' "${FAKE_API_BRAND:-Feiyu}" ;;
-  https://github.com/feiyuceng06-prog/Biscuit/releases/latest)
-    printf 'https://github.com/feiyuceng06-prog/Biscuit/releases/tag/desktop-v9.6.0' ;;
+  https://github.com/feiyuzeng2006/Biscuit/releases/latest/download/SHA256SUMS)
+    [ "${FAKE_METADATA_FAIL:-}" != 1 ] || exit 22
+    digest=$(sha256sum < "$FAKE_IMAGE")
+    printf '%s  %s-9.5.0.AppImage\n' "${digest%% *}" "${FAKE_BRAND:-Biscuit}" ;;
   *.AppImage)
-    if [[ "$*" == *'%{url_effective}'* ]]; then
-      [[ $url == */"${FAKE_FALLBACK_BRAND:-Feiyu}"-* ]] || exit 22
-      printf '%s' "$url"; exit 0
-    fi
     out=''
     while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
     printf '%s\n' "$url" >> "$FAKE_LOG"
-    cp "$FAKE_IMAGE" "$out" ;;
+    case "$url" in
+      https://slow.example/*) printf 'incomplete' > "$out"; exit 28 ;;
+      https://bad.example/*) printf 'tampered' > "$out" ;;
+      https://github.com/*)
+        [ "${FAKE_OFFICIAL_FAIL:-}" != 1 ] || exit 22
+        cp "$FAKE_IMAGE" "$out" ;;
+      https://mirror.example/*|https://gh-proxy.com/https://github.com/*) cp "$FAKE_IMAGE" "$out" ;;
+      *) exit 22 ;;
+    esac ;;
   *) exit 22 ;;
 esac
 '''
@@ -73,7 +76,7 @@ class TestGet(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(self.home), PATH='%s:/usr/bin:/bin' % self.fakebin,
                         FAKE_LOG=str(self.log), FAKE_IMAGE=str(self.image('9.5.0')))
         self.env['SHELL'] = '/bin/bash'
-        for name in ('XDG_DATA_HOME', 'ZDOTDIR', 'FEIYU_NO_MODIFY_PATH'):
+        for name in ('XDG_DATA_HOME', 'ZDOTDIR', 'FEIYU_NO_MODIFY_PATH', 'BISCUIT_UPDATE_MIRROR'):
             self.env.pop(name, None)
         self.bin = self.home / '.local/bin'
         self.base = self.home / '.local/share/feiyu-desktop'
@@ -90,6 +93,8 @@ class TestGet(unittest.TestCase):
         return path
 
     def get(self, *args, env=None):
+        if len(args) == 1 and isinstance(args[0], Path):
+            args += (hashlib.sha256(args[0].read_bytes()).hexdigest(),)
         return subprocess.run(['bash', str(SCRIPT), *map(str, args)], env=env or self.env,
                               cwd=self.root, text=True, capture_output=True)
 
@@ -150,26 +155,50 @@ class TestGet(unittest.TestCase):
         self.assertEqual(self.run_cmd('feiyu-desktop'), 'desktop:')
 
     def test_从_Releases_下最新的(self):
-        r = self.get()
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.log.read_text().split(),
-                         ['https://github.com/o/r/releases/download/desktop-v9.5.0/Feiyu-9.5.0.AppImage'])
-        self.assertEqual(self.apps(), ['app-9.5.0'])
-
-    def test_接口被限流时看最新版跳到哪个标签(self):
-        r = self.get(env=dict(self.env, FAKE_API_FAIL='1'))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.log.read_text().split(), [
-            'https://github.com/feiyuceng06-prog/Biscuit/releases/download/desktop-v9.6.0/Feiyu-9.6.0.AppImage'])
-
-    def test_biscuit_api_and_fallback_assets(self):
-        for fallback in (False, True):
-            with self.subTest(fallback=fallback):
-                r = self.get(env=dict(self.env, FAKE_API_BRAND='Biscuit',
-                                     FAKE_API_FAIL='1' if fallback else '0', FAKE_FALLBACK_BRAND='Biscuit'))
+        for brand in ('Biscuit', 'Feiyu'):
+            with self.subTest(brand=brand):
+                r = self.get(env=dict(self.env, FAKE_BRAND=brand))
                 self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertIn('/Biscuit-', self.log.read_text().splitlines()[-1])
-                self.assertIn('Name=Biscuit', (self.home / '.local/share/applications/feiyu.desktop').read_text())
+                self.assertEqual(self.log.read_text().splitlines()[-1],
+                                 'https://github.com/feiyuzeng2006/Biscuit/releases/download/'
+                                 f'desktop-v9.5.0/{brand}-9.5.0.AppImage')
+                self.assertEqual(self.apps(), ['app-9.5.0'])
+
+    def test_free_mirror_preserves_release_path(self):
+        r = self.get(env=dict(self.env, BISCUIT_UPDATE_MIRROR='gh-proxy', FAKE_BRAND='Biscuit'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            'https://gh-proxy.com/https://github.com/feiyuzeng2006/Biscuit/releases/download/'
+            'desktop-v9.5.0/Biscuit-9.5.0.AppImage'])
+
+    def test_mirrors_in_order_then_official(self):
+        r = self.get(env=dict(self.env, BISCUIT_UPDATE_MIRROR=(
+            'https://slow.example/releases, https://bad.example/releases https://mirror.example/releases')))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([url.split('/')[2] for url in self.log.read_text().splitlines()],
+                         ['slow.example', 'bad.example', 'mirror.example'])
+        self.log.unlink()
+        r = self.get(env=dict(self.env, BISCUIT_UPDATE_MIRROR='https://slow.example/releases'))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([url.split('/')[2] for url in self.log.read_text().splitlines()],
+                         ['slow.example', 'github.com'])
+
+    def test_unverified_packages_are_never_extracted(self):
+        r = self.get(env=dict(self.env, BISCUIT_UPDATE_MIRROR='https://bad.example/releases',
+                              FAKE_OFFICIAL_FAIL='1'))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('校验失败', r.stderr)
+        self.assertEqual(self.apps(), [])
+        self.log.unlink()
+        r = self.get(env=dict(self.env, BISCUIT_UPDATE_MIRROR='https://mirror.example/releases',
+                              FAKE_METADATA_FAIL='1'))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('官方 SHA256SUMS', r.stderr)
+        self.assertFalse(self.log.exists())
+        image = self.image('9.5.0')
+        r = self.get(image, '0' * 64)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.apps(), [])
 
     def test_不是_x86_64_就不装(self):
         r = self.get(self.image('9.1.0'), env=dict(self.env, FAKE_ARCH='aarch64'))
@@ -225,7 +254,9 @@ class TestGet(unittest.TestCase):
         self.assertIn('不在 PATH 里', r.stderr)
 
     def test_管道进来也能装(self):
-        r = subprocess.run(['bash', '-s', '--', str(self.image('9.1.0'))], input=SCRIPT.read_text(),
+        image = self.image('9.1.0')
+        digest = hashlib.sha256(image.read_bytes()).hexdigest()
+        r = subprocess.run(['bash', '-s', '--', str(image), digest], input=SCRIPT.read_text(),
                            env=self.env, cwd=self.root, text=True, capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.run_cmd('feiyu', 'x'), 'cli:x')

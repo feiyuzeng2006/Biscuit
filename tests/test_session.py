@@ -134,7 +134,15 @@ class TestRoundTrip(Base):
         self.assertIsNone(session.load(self.ws))
 
     def test_删不存在的不崩(self):
+        other = self.ws.parent / "other"
+        other.mkdir()
+        session.save(other, Agentish(self.make()))
+        saved = session.latest_id(other)
+        self.assertIsNotNone(saved)
         session.drop(self.ws)
+        self.assertIsNone(session.load(self.ws))
+        self.assertEqual(session.listing(self.ws), [])
+        self.assertEqual(session.latest_id(other), saved)
 
     def test_给了_id_就写进那一份(self):
         session.save(self.ws, Agentish(self.make()), "20260101-000000")
@@ -183,6 +191,18 @@ class TestRoundTrip(Base):
                       {"role": "user", "content": [{"type": "text", "text": "这才是我说的"}]}]
         session.save(self.ws, Agentish(b), "20260101-000000")
         self.assertEqual(session.listing(self.ws)[0]["title"], "这才是我说的")
+
+    def test_leading_selected_file_does_not_hide_task_in_sidebar(self):
+        from feiyu import mentions
+        from pathlib import Path
+        root = Path(self.ws).resolve()
+        root.mkdir(exist_ok=True)
+        (root / "文件 名.py").write_text("example", encoding="utf8")
+        label = '@"文件 名.py":1'
+        for user, expected in ((label + " 修复日程时长", "修复日程时长"), (label, label),
+                               ("@someone 做评审", "@someone 做评审")):
+            context, _ = mentions.expand(user, root)
+            self.assertEqual(session._first_words([dict(role="user", content=user + context)]), expected)
 
     def test_老位置那份照样读得到(self):
         """升级之后 feiyu --resume 不能突然说没有上次的对话 """
@@ -416,6 +436,10 @@ class TestCard(Base):
     def test_存盘比卡片新就不信卡片(self):
         """别人（或者老版本）直接改了存盘，卡片就过期了 """
         session.save(self.ws, self.agent("旧标题"), "20260101-000000")
+        row = session.listing(self.ws)[0]
+        self.assertEqual(row["title"], "旧标题")
+        row["title"] = "修改列表的副本"
+        self.assertEqual(session.listing(self.ws)[0]["title"], "旧标题")
         path = session._path(self.ws, "20260101-000000")
         with open(path, encoding="utf-8") as f:
             data = json.load(f)

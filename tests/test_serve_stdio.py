@@ -66,6 +66,17 @@ class ServeStdioTests(unittest.TestCase):
         out = io.StringIO()
         out.close()
         Protocol(out).send('echo', text=TEXT)
+        self.assertTrue(out.closed)
+
+        # 一次写入期间连接关闭，不能让后续完好的流丢失事件。
+        sink = io.StringIO()
+        protocol = Protocol(sink)
+        with patch.object(sink, 'write', side_effect=ValueError('closed')) as write:
+            protocol.send('note', text='closed')
+            write.assert_called_once()
+        protocol.send('echo', text=TEXT)
+        self.assertEqual(sink.getvalue().count('\n'), 1)
+        self.assertEqual(json.loads(sink.getvalue()), {'kind': 'echo', 'text': TEXT})
 
     def test_main_configures_before_parse_only_for_serve(self):
         from feiyu import __main__ as cli

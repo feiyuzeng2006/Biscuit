@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,6 @@ class Base(unittest.TestCase):
         self.addCleanup(setattr, enabled, "STORE", before)
         self.box = Toolbox(self.root)
         self.addCleanup(self.box.shell_reset)
-        # symbol 那几条会起语言服务器，不关的话进程和管道留到解释器退出
-        self.addCleanup(self.box.lsp.close)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -99,6 +98,47 @@ class TestReadFile(Base):
 
     def test_不存在的文件报错但不崩(self):
         self.assertTrue(self.box.run("read_file", {"path": "没有.py"}).is_error)
+
+
+class TestOutline(Base):
+    def test_python_includes_decorators_and_nested_symbols(self):
+        self.write("example.py", "@decorate\nclass Report:\n    async def run(self):\n"
+                   "        def inner():\n            return 'hidden body'\n        return inner()\n")
+        result = self.box.run("read_file", {"path": "example.py", "outline": True})
+        self.assertFalse(result.is_error, result.content)
+        self.assertEqual(result.content.splitlines(),
+                         ["1–6\tReport", "3–6\tReport.run", "4–5\tReport.run.inner"])
+        original = self.box.run("read_file", {"path": "example.py", "offset": 5, "limit": 1})
+        self.assertIn("hidden body", original.content)
+
+    def test_braced_languages_have_ranges(self):
+        examples = {
+            "tsx": ("export const Screen = () => {\n  function heading() { return 'class Fake {'; }\n};\n",
+                    ("1–3\tScreen", "2–2\tScreen.heading")),
+            "css": ("@media (width > 1px) {\n  .item { color: red; }\n}\n",
+                    ("1–3\t@media (width > 1px)", "2–2\t.item")),
+            "go": ("type Item struct {\n  value int\n}\nfunc (i Item) Read() {\n}\n",
+                   ("1–3\tItem", "4–5\tRead")),
+            "rs": ("impl Item {\n  fn read() -> i32 { 1 }\n}\n",
+                   ("1–3\tItem", "2–2\tItem.read")),
+            "java": ("class Item {\n  public void read() { }\n}\n",
+                     ("1–3\tItem", "2–2\tItem.read")),
+            "cpp": ("int main() {\n  return 0;\n}\n", ("1–3\tmain",)),
+        }
+        for extension, (source, expected) in examples.items():
+            with self.subTest(extension=extension):
+                name = "example." + extension
+                self.write(name, source)
+                result = self.box.run("read_file", {"path": name, "outline": True})
+                self.assertFalse(result.is_error, result.content)
+                self.assertEqual(result.content.splitlines(), list(expected))
+
+    def test_outline_errors_are_actionable(self):
+        self.write("example.txt", "plain")
+        self.write("broken.py", "def broken(")
+        for name in ("example.txt", "broken.py", "missing.py"):
+            result = self.box.run("read_file", {"path": name, "outline": True})
+            self.assertTrue(result.is_error, result.content)
 
 
 class TestWriteEdit(Base):
@@ -627,7 +667,7 @@ class TestWebGuards(Base):
             if host == "example.com":
                 ip = "93.184.215.14"
             return [(2, 1, 6, "", (ip, 0))]
-        dns = unittest.mock.patch.object(tools.socket, "getaddrinfo", side_effect=resolve)
+        dns = unittest.mock.patch.object(socket, "getaddrinfo", side_effect=resolve)
         dns.start()
         self.addCleanup(dns.stop)
 
@@ -640,16 +680,16 @@ class TestWebGuards(Base):
 
     def test_混合公网和非公网记录仍然拦截(self):
         mixed = [(2, 1, 6, "", ("104.244.42.197", 0)), (10, 1, 6, "", ("2001::1", 0, 0, 0))]
-        with unittest.mock.patch.object(tools.socket, "getaddrinfo", return_value=mixed):
+        with unittest.mock.patch.object(socket, "getaddrinfo", return_value=mixed):
             self.assertTrue(tools._blocked_host("www.example.com"))
 
     def test_全是内网记录也拦(self):
         allpriv = [(2, 1, 6, "", ("127.0.0.1", 0)), (10, 1, 6, "", ("::1", 0, 0, 0))]
-        with unittest.mock.patch.object(tools.socket, "getaddrinfo", return_value=allpriv):
+        with unittest.mock.patch.object(socket, "getaddrinfo", return_value=allpriv):
             self.assertTrue(tools._blocked_host("internal.example"))
 
     def test_解析不出地址不放行(self):
-        with unittest.mock.patch.object(tools.socket, "getaddrinfo", return_value=[]):
+        with unittest.mock.patch.object(socket, "getaddrinfo", return_value=[]):
             self.assertTrue(tools._blocked_host("nothing.example"))
 
     def test_逃生门(self):
@@ -707,47 +747,6 @@ class TestSearchUrlHint(Base):
             self.assertIn("反爬", first.content)          # 403 的说明也在
             second = self.box.run("web_fetch", {"url": "https://www.bing.com/search?q=y"})
             self.assertNotIn("别拿 web_fetch 抓引擎的结果页", second.content)
-
-
-class TestSymbolHint(Base):
-    def _search(self, regex, **extra):
-        return self.box.run("search", {"regex": regex, **extra})
-
-    def test_搜裸标识符会提示_symbol(self):
-        self.write("a.py", "def handle_timeout():\n    pass\n")
-        with unittest.mock.patch.object(tools.lsp, "server_for", return_value=["pyright"]):
-            out = self._search("handle_timeout")
-        self.assertIn("symbol", out.content)
-        self.assertIn("handle_timeout", out.content)
-
-    def test_只提示一次(self):
-        self.write("a.py", "def foo_bar():\n    pass\n")
-        with unittest.mock.patch.object(tools.lsp, "server_for", return_value=["pyright"]):
-            self._search("foo_bar")
-            out = self._search("foo_bar")
-        self.assertNotIn("symbol 工具", out.content)
-
-    def test_带正则记号的不提示(self):
-        """那是在搜文本，不是在找符号 """
-        self.write("a.py", "def foo():\n    pass\n")
-        with unittest.mock.patch.object(tools.lsp, "server_for", return_value=["pyright"]):
-            for regex in (r"def foo", r"foo\(", r"^foo", "fo"):
-                out = self._search(regex)
-                if not out.is_error and "无匹配" not in out.summary:
-                    self.assertNotIn("symbol 工具", out.content, regex)
-
-    def test_没有语言服务器就不提示(self):
-        self.write("a.txt", "handle_timeout\n")
-        with unittest.mock.patch.object(tools.lsp, "server_for", return_value=None):
-            out = self._search("handle_timeout")
-        self.assertNotIn("symbol 工具", out.content)
-
-    def test_从命中行里取路径只认匹配行(self):
-        # 带 context 时上下文行用 `-` 隔开，路径里本来也可能有 `-`
-        hits = ["my-file.py-11-    x = 1", "my-file.py:12:def foo():"]
-        self.assertEqual(tools._first_hit_path(hits, False), "my-file.py")
-        self.assertEqual(tools._first_hit_path(["a/b.py"], True), "a/b.py")
-        self.assertIsNone(tools._first_hit_path(["--"], False))
 
 
 class TestDocuments(Base):
@@ -1166,6 +1165,20 @@ class TestGit(Base):
     def git(self, **args):
         return self.box.run("git", args)
 
+    def test_read_only_git_inspects_show_blame_and_branch(self):
+        self.assertIn("first", self.git(action="show", revision="HEAD").content)
+        self.assertIn("a.txt", self.git(action="show", paths=["a.txt"]).content)
+        self.assertIn("(t", self.git(action="blame", paths=["a.txt"]).content)
+        self.assertIn("* ", self.git(action="branch").content)
+        for action, args in [
+            ("blame", {"paths": ["a.txt", "other.txt"]}),
+            ("show", {"revision": "--output=created"}),
+            ("show", {"revision": "HEAD:../../.git/config"}),
+        ]:
+            result = self.git(action=action, **args)
+            self.assertTrue(result.is_error, result.content)
+        self.assertFalse((self.root / "created").exists())
+
     def test_不是仓库时说清楚(self):
         other = tempfile.TemporaryDirectory()
         try:
@@ -1514,7 +1527,7 @@ class TestImageGenerate(Base):
     def reply(self, payload):
         import json
         return unittest.mock.patch.object(
-            tools._service_opener, "open", return_value=_Reply(json.dumps(payload).encode()))
+            tools._web_opener(service=True), "open", return_value=_Reply(json.dumps(payload).encode()))
 
     def many(self, default="甲"):
         """多模型形状的配置 别名各指一个不同的上游 model """
@@ -1630,8 +1643,8 @@ class TestImageGenerate(Base):
         self.config()
         import json
         with self.reply({"data": [{"url": "https://cdn.example/x.png"}]}), \
-                unittest.mock.patch.object(tools._opener, "open", return_value=_Reply(self.PIXEL)), \
-                unittest.mock.patch.object(tools.socket, "getaddrinfo",
+                unittest.mock.patch.object(tools._web_opener(), "open", return_value=_Reply(self.PIXEL)), \
+                unittest.mock.patch.object(socket, "getaddrinfo",
                     return_value=[(2, 1, 6, "", ("93.184.215.14", 443))]):
             out = self.box.run("image_generate", {"prompt": "一只狗"})
         self.assertFalse(out.is_error, out.content)
@@ -1641,7 +1654,7 @@ class TestImageGenerate(Base):
         import base64
         self.config(base_url="http://127.0.0.1:8000/v1")
         with self.reply({"data": [{"b64_json": base64.b64encode(self.PIXEL).decode()}]}) as api, \
-                unittest.mock.patch.object(tools._opener, "open") as download:
+                unittest.mock.patch.object(tools._web_opener(), "open") as download:
             out = self.box.run("image_generate", {"prompt": "一只狗"})
         self.assertFalse(out.is_error, out.content)
         self.assertEqual(api.call_args.args[0].full_url, "http://127.0.0.1:8000/v1/images/generations")
@@ -1864,9 +1877,9 @@ class TestPinnedAfterOutside(Base):
 
 
 class TestABSwitches(Base):
-    """0.68.0 那三样一样一个开关（0.79.0 拆的），总闸 FEIYU_ASSIST 三样一起关
+    """0.68.0 那两项各有一个开关（0.79.0 拆的），总闸 FEIYU_ASSIST 两项一起关
 
-    拆开的全部意义是**翻一个只动一样** —— 所以每条都要同时看另外两样没被带走
+    拆开的全部意义是**翻一个只动一样** —— 所以每条都要同时看另一项没被带走
     """
 
     def env(self, **kw):
@@ -1877,46 +1890,23 @@ class TestABSwitches(Base):
     def broken_write(self):
         return self.box.run("write_file", {"path": "a.py", "content": "def f(:\n"})
 
-    def test_默认三样都开着(self):
+    def test_默认两项都开着(self):
         self.assertTrue(tools.syntax_check_on())
         self.assertTrue(tools.reproduce_on())
-        self.assertTrue(tools.outline_on())
 
     def test_只关语法检查(self):
         self.env(FEIYU_SYNTAX_CHECK="off")
         self.assertNotIn("语法错误", self.broken_write().content)
         self.assertTrue(tools.reproduce_on())
-        self.assertTrue(tools.outline_on())
 
     def test_只关复现_语法检查照旧(self):
         self.env(FEIYU_REPRODUCE="off")
         self.assertIn("语法错误", self.broken_write().content)
-        self.assertTrue(tools.outline_on())
 
-    def test_总闸三样一起关(self):
+    def test_总闸两项一起关(self):
         self.env(FEIYU_ASSIST="off")
         self.assertNotIn("语法错误", self.broken_write().content)
         self.assertFalse(tools.reproduce_on())
-        self.assertFalse(tools.outline_on())
-
-    def test_关掉_outline_就不认这一档(self):
-        self.env(FEIYU_OUTLINE="off")
-        self.write("a.py", "def f():\n    pass\n")
-        out = self.box.run("symbol", {"action": "outline", "path": "a.py"})
-        self.assertTrue(out.is_error)
-        self.assertNotIn("outline", out.content)
-
-    def test_摘掉_outline_的说明里一个字都不许提它(self):
-        """提了它照样会去调，撞一句"没有这一档"白花一轮 —— 那一档量到的就不只是"没有 outline"了
-        **改 symbol 说明时这条挂了**：多半是把 `_OUTLINE_DESC` 那两段拆开改了"""
-        schema = next(t for t in tools.TOOL_SCHEMAS if t["name"] == "symbol")
-        cut = tools.without_outline(schema)
-        self.assertNotIn("outline", json.dumps(cut, ensure_ascii=False))
-        self.assertEqual(cut["input_schema"]["properties"]["action"]["enum"],
-                         ["definition", "references"])
-        # 原件不能被改掉：TOOL_SCHEMAS 是模块级的一份，改了下一个会话跟着串味
-        self.assertIn("outline", schema["input_schema"]["properties"]["action"]["enum"])
-
 
 class TestDiagnose(Base):
     """改完立刻知道语法坏没坏 —— 不然要等模型自己去跑测试，那至少一整轮往返
@@ -1973,16 +1963,6 @@ class TestDiagnose(Base):
         self.assertFalse(out.is_error, out.content)
         self.assertNotIn("语言服务器", out.content)
         self.assertNotIn("⚠", out.content)
-
-    def test_不碰语言服务器_所以它挂了也不影响写文件(self):
-        def boom(target):
-            raise RuntimeError("不该走到这里")
-        self.box.lsp.get = boom
-        out = self.box.run("write_file", {"path": "a.py", "content": "x = 1\n"})
-        self.assertFalse(out.is_error, out.content)
-        out = self.box.run("write_file", {"path": "b.py", "content": "def f(:\n"})
-        self.assertTrue(out.is_error, "语法检查该照旧在，它不依赖语言服务器")
-
 
 class Test整写提示(unittest.TestCase):
     """整写一个已存在的文件、内容跟原文大面积重合时，在结果里说一句改用 edit_file

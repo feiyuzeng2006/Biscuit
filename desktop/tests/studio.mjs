@@ -1,0 +1,301 @@
+// Exercise the actual preload, stdio backend and file preview. The test
+// project contains local source copies only. No user sessions or credentials.
+import { _electron as electron, expect } from '@playwright/test';
+import { checkAccessibility } from './a11y.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { resize } from './stargaze-ui.mjs';
+import { dialogueFixture } from './dialogue-fixture.mjs';
+import { checkTask, codingTurn } from './task-ui.mjs';
+
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'biscuit-navigator-'));
+const workspace = path.join(tmp, 'Biscuit');
+const config = path.join(tmp, 'config', 'feiyu');
+const result = path.join(desktop, 'test-results');
+const bin = path.join(tmp, 'bin');
+const env = { ...process.env, HOME: tmp, XDG_CONFIG_HOME: path.dirname(config), XDG_STATE_HOME: path.join(tmp, 'state'),
+  XDG_DATA_HOME: path.join(tmp, 'data'), XDG_CACHE_HOME: path.join(tmp, 'cache'),
+  FEIYU_DISABLE_UPDATE_CHECK: '1', PATH: bin + path.delimiter + process.env.PATH,
+  FEIYU_BIN: path.join(desktop, 'build/backend', process.platform === 'win32' ? 'feiyu-backend.exe' : 'feiyu-backend'), SHELL: '/bin/sh' };
+delete env.ELECTRON_RUN_AS_NODE;
+if (process.platform === 'win32') {
+  env.USERPROFILE = tmp;
+  env.APPDATA = path.join(tmp, 'AppData', 'Roaming');
+  env.LOCALAPPDATA = path.join(tmp, 'AppData', 'Local');
+  await fs.mkdir(env.APPDATA, { recursive: true });
+}
+for (const d of [workspace, config, result, bin]) await fs.mkdir(d, { recursive: true });
+for (const dir of ['feiyu', 'tests', 'desktop/electron', 'desktop/renderer', 'desktop/ui', 'desktop/tests']) {
+  const source = path.join(desktop, '..', dir);
+  const output = path.join(workspace, dir);
+  await fs.mkdir(output, { recursive: true });
+  for (const item of await fs.readdir(source, { withFileTypes: true }))
+    if (item.isFile() && /\.(py|m?js|cjs|jsx|css|html)$/.test(item.name)) {
+      await fs.copyFile(path.join(source, item.name), path.join(output, item.name));
+    }
+}
+execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: workspace, env });
+if (process.platform !== 'win32') {
+  env.ANTHROPIC_API_KEY = 'client-choice-fixture';
+  env.OPENAI_API_KEY = 'different-client-fixture';
+  await fs.writeFile(path.join(bin, 'claude'), [
+    '#!/bin/sh',
+    '[ -z "$OPENAI_API_KEY" ] || exit 93',
+    'if [ "$ANTHROPIC_API_KEY" = "client-choice-fixture" ]; then echo "profile inherited"; else echo "profile local"; fi',
+    'echo "Biscuit fixture live"',
+    'while read -r line; do echo "fixture-input $line"; done',
+  ].join('\n') + '\n', { mode: 0o700 });
+}
+const fixture = await dialogueFixture(codingTurn);
+const offline = { kind: 'openai', key: 'synthetic', model: 'local', base_url: fixture.url };
+env.NO_PROXY = env.no_proxy = '127.0.0.1,localhost,::1';
+const source = (await fs.readFile(path.join(workspace, 'feiyu', 'agent.py'), 'utf8')).split(/\r?\n/);
+const useLine = source.findIndex(line => /^\s*def use_model\(/.test(line)) + 1;
+expect(useLine).toBeGreaterThan(0);
+await fs.writeFile(path.join(config, 'models.json'), JSON.stringify({ '本地模型': offline }));
+await fs.writeFile(path.join(config, 'state.json'), JSON.stringify({ last: '本地模型' }));
+const errors = [];
+let app, page;
+const settle = () => page.evaluate(async () => {
+  await document.fonts.ready;
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+});
+const shot = async name => {
+  await settle();
+  await page.screenshot({ path: path.join(result, 'biscuit-' + name + '.png'), animations: 'disabled' });
+  if (name !== 'check-failure') await checkAccessibility(page, name);
+  if (!/^(?:light-|dark-|check-failure)/.test(name)) {
+    const preferred = await page.evaluate(() => theme());
+    try {
+      await page.evaluate(() => setTheme('dark'));
+      await settle();
+      await page.screenshot({ path:path.join(result, 'biscuit-dark-' + name + '.png'), animations:'disabled' });
+      await checkAccessibility(page, 'dark-' + name);
+    } finally {
+      await page.evaluate(value => setTheme(value), preferred);
+    }
+  }
+};
+try {
+  const packaged = process.env.FEIYU_TEST_EXECUTABLE;
+  app = await electron.launch({ ...(packaged ? { executablePath: packaged } : {}),
+    args: [...(packaged ? [] : [desktop]), '-w', workspace, ...(process.env.BISCUIT_HEADLESS ? ['--ozone-platform=headless', '--disable-gpu'] : [])],
+    env, timeout: 18000 });
+  page = await app.firstWindow();
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', e => { console.error(e); errors.push(e.message); });
+  page.on('console', msg => { if (msg.type() === 'error') { errors.push(msg.text()); console.error(msg.text()); } });
+  page.on('request', r => { if (/^https?:/.test(r.url())) errors.push(r.url()); });
+  await expect(page.locator('#startup')).toHaveCount(0);
+  await expect(page.locator('.map-path')).toBeVisible({timeout:13000});
+  await expect(page.locator('.project h1')).toHaveText('Biscuit');
+  await expect(page.locator('.branch')).toHaveText('main');
+  for (const [width,height] of [[1440,920],[800,560],[1100,730]]) {
+    await resize(app, page, width, height);
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(value => setTheme(value), theme);
+      await shot(theme + '-' + width);
+      const layout = await page.evaluate(() => {
+        const rect = sel => document.querySelector(sel).getBoundingClientRect();
+        return {
+          overlap: rect('.project').bottom - rect('.composer__box').top,
+          cut: rect('.project').top - rect('.bar').bottom,
+          right: rect('.open-finder').right - window.innerWidth,
+          tooSmall: rect('.map-core').width < 45,
+        };
+      });
+      expect(layout.overlap, JSON.stringify(layout)).toBeLessThanOrEqual(0);
+      expect(layout.cut).toBeGreaterThanOrEqual(-1);
+      expect(layout.right).toBeLessThan(0);
+      expect(layout.tooSmall).toBe(false);
+    }
+  }
+  await resize(app, page, 1440, 920);
+  await page.evaluate(() => setTheme('light'));
+  await page.locator('#input').press('Control+p');
+  const search = page.getByRole('combobox', { name: '文件、函数或关键词' });
+  await search.fill('use_model');
+  await expect(page.locator('#candidate-0 b')).toHaveText('use_model');
+  await shot('code-search');
+  await search.press('Enter');
+  await expect(page.locator('.preview-text')).toHaveAttribute('data-line', String(useLine));
+  const code = page.locator('.preview-text code');
+  await expect(code).toHaveAttribute('data-highlighted', 'true');
+  expect(await code.evaluate(node => node.childNodes.length)).toBe(1);
+  expect(await code.evaluate(() => CSS.highlights.get('preview-keyword').size)).toBeGreaterThan(0);
+  await shot('definition');
+  await code.evaluate((node, line) => {
+    const text = node.firstChild;
+    const start = text.textContent.indexOf('def use_model(');
+    const end = text.textContent.indexOf('\n', text.textContent.indexOf('\n', start) + 1) + 1;
+    if (start < 0 || !end) throw Error('missing source around ' + line);
+    window.getSelection().setBaseAndExtent(text, start, text, end);
+  }, useLine);
+  await page.getByRole('button', {name:'引用 ' + useLine + '–' + (useLine+1) + ' 行'}).click();
+  await expect(page.locator('#input')).toHaveValue('@feiyu/agent.py:' + useLine + '-' + (useLine + 1) + ' ');
+  await page.locator('#input').fill('');
+  await page.getByRole('button', { name: '收起文件面板' }).click();
+  const trace = [
+    'Traceback (most recent call last):',
+    '  File "feiyu/serve.py", line 312, in connect',
+    '  File "feiyu/agent.py", line ' + useLine + ', in use_model',
+    'ValueError: Unknown model',
+  ].join('\n');
+  const paste = (field, text) => field.evaluate((target, value) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', value);
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+  await page.locator('.open-finder').click();
+  await paste(search, trace);
+  const pasted = page.getByRole('textbox', { name: '报错或问题描述' });
+  await expect(pasted).toBeFocused();
+  await expect(page.locator('#candidate-0 code')).toHaveText('报错位置 · L' + useLine);
+  await expect(page.locator('#candidate-0 small')).toHaveText('feiyu/agent.py');
+  await expect(page.locator('#candidate-1 small')).toHaveText('feiyu/serve.py');
+  await shot('diagnostic');
+  await resize(app, page, 800, 560);
+  await expect(page.getByRole('button', {name: /引用该行/})).toBeInViewport({ ratio: 1 });
+  const options = page.locator('#code-results [role=option]');
+  const last = await options.count() - 1;
+  expect(last).toBeGreaterThan(5);
+  await pasted.press('ArrowUp');
+  await expect(pasted).toHaveAttribute('aria-activedescendant', 'candidate-' + last);
+  await expect(options.last()).toBeInViewport({ratio: 1});
+  expect(await page.locator('#code-results').evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await pasted.press('ArrowDown');
+  await expect(pasted).toHaveAttribute('aria-activedescendant', 'candidate-0');
+  await expect(options.first()).toBeInViewport({ratio: 1});
+  await pasted.press('Shift+Enter');
+  await expect(page.locator('#input')).toHaveValue('@feiyu/agent.py:' + useLine + ' ');
+  await page.locator('#input').fill('');
+  await page.locator('.open-finder').click();
+  await paste(search, 'one\n' + 'line '.repeat(3000) + '\n' + trace);
+  await expect(pasted).toHaveValue(/ValueError: Unknown model$/);
+  await expect(page.getByText('内容过长，已保留开头和结尾')).toBeVisible();
+  await page.getByRole('button', {name: '清除', exact: true}).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await paste(search, trace);
+  await expect(page.locator('#candidate-0 code')).toHaveText('报错位置 · L' + useLine);
+  await pasted.press('Enter');
+  await expect(page.locator('.preview-text')).toHaveAttribute('data-line', String(useLine));
+  await expect(page.locator('#input')).toHaveValue('');
+  await page.getByRole('button', { name: '收起文件面板' }).click();
+  await resize(app, page, 1440, 920);
+  await page.locator('.open-finder').click();
+  await search.fill('use_model');
+  await expect(page.locator('#candidate-0 b')).toHaveText('use_model');
+  await search.press('Control+Enter');
+  await expect(page.locator('.position-columns > div').first().locator('.map-location').first()).toContainText('use_model');
+  await page.getByTitle('查看全部符号').click();
+  const filter = page.getByRole('combobox', { name: '筛选文件关系' });
+  await filter.fill('use_model');
+  await expect(page.locator('#candidate-0 code')).toHaveText('L' + useLine);
+  await page.locator('.finder-sections button').filter({hasText:'引用'}).click();
+  await expect(page.locator('#code-results [role=option]').nth(6)).toBeVisible();
+  await shot('relations');
+  await page.locator('.finder-sections button').filter({hasText:'依赖'}).click();
+  await filter.fill('providers.py');
+  const importLine = source.findIndex(line => /from \.providers import /.test(line)) + 1;
+  expect(importLine).toBeGreaterThan(0);
+  await page.getByRole('button', { name: '定位导入行' }).click();
+  await expect(page.locator('.preview-text')).toHaveAttribute('data-line', String(importLine));
+  await expect(page.locator('.preview-footer')).toContainText('agent.py');
+  await page.getByRole('button', { name: '收起文件面板' }).click();
+  await page.locator('#input').fill('检查');
+  await page.getByTitle('查看全部相关测试').click();
+  await filter.fill('test_agent.py');
+  await filter.press('Shift+Enter');
+  await expect(page.locator('#input')).toHaveValue('检查 @tests/test_agent.py ');
+  await page.locator('#input').fill('');
+  await page.getByTitle('返回项目概览').click();
+  await page.locator('#connections').click();
+  await expect(page.getByText('Continue with ChatGPT')).toBeVisible();
+  await shot('subscriptions');
+  await page.getByRole('button', { name:'编程套餐', exact:true }).click();
+  await expect(page.getByLabel('套餐密钥')).toBeVisible();
+  await shot('plans');
+  await page.getByRole('button', { name:'官方客户端', exact:true }).click();
+  await expect(page.locator('.client-list .provider-row')).toHaveCount(5);
+  await shot('clients');
+  if (process.platform !== 'win32') {
+    const client = page.locator('.client-list .provider-row').filter({hasText:'Claude Code'});
+    await expect(client).toContainText('启动');
+    await client.click();
+    const terminal = page.locator('.client-console .xterm-rows');
+    await expect(page.locator('.client-choice')).not.toContainText('client-choice-fixture');
+    await shot('client-choice');
+    await expect(page.locator('#client-count')).toBeHidden();
+    await page.getByRole('button', { name: /使用本机配置/ }).click();
+    await expect(terminal).toContainText('Biscuit fixture live');
+    await expect(terminal).toContainText('profile local');
+    await shot('client-terminal');
+    await page.keyboard.type('hello');
+    await page.keyboard.press('Enter');
+    await expect(terminal).toContainText('fixture-input hello');
+    await page.keyboard.press('Escape');
+    await expect(terminal).toBeVisible();
+    await page.getByTitle('收起终端').click();
+    await expect(page.locator('#client-count')).toBeVisible();
+    await page.locator('#connections').click();
+    await page.getByRole('button', { name:'官方客户端', exact:true }).click();
+    await expect(client).toContainText('回到终端');
+    await client.click();
+    await expect(terminal).toContainText('fixture-input hello');
+    await page.getByRole('button', {name:'结束',exact:true}).click();
+    await page.getByRole('button', {name:'确认结束',exact:true}).click();
+    await expect(page.locator('#client-count')).toBeHidden();
+    await page.getByTitle('返回客户端列表').click();
+    await expect(client).toContainText('启动');
+    await client.click();
+    await page.getByRole('button', { name: /沿用环境变量/ }).click();
+    await expect(terminal).toContainText('profile inherited');
+    await page.getByRole('button', {name:'结束',exact:true}).click();
+    await page.getByRole('button', {name:'确认结束',exact:true}).click();
+    await page.getByTitle('返回客户端列表').click();
+  }
+  await page.getByRole('button', { name:'编程套餐', exact:true }).click();
+  const key = page.getByLabel('套餐密钥');
+  const plan = page.locator('.plan-form select');
+  await key.fill('different-region');
+  await plan.selectOption('bailian');
+  await expect(key).toHaveValue('');
+  await key.fill('wrong-kind');
+  await page.getByRole('button', {name:'保存并使用'}).click();
+  await expect(page.locator('.provider-warning')).toContainText('sk-sp-');
+  await key.fill('sk-sp-test-no-network');
+  await page.getByLabel('配置名称').fill('离线测试');
+  const model = await page.getByLabel('模型 ID').inputValue();
+  await page.getByRole('button', {name:'保存并使用'}).click();
+  await expect(page.locator('dialog.connections')).toHaveCount(0);
+  await expect(page.locator('#model')).toHaveText(model);
+  await page.locator('#connections').click();
+  await page.getByRole('button', {name:'已保存的模型'}).click();
+  await expect(page.locator('.saved .using')).toHaveText('使用中');
+  await expect(page.locator('body')).not.toContainText('sk-sp-test-no-network');
+  await page.getByTitle('移除 离线测试').click();
+  await page.getByRole('button', { name:'移除', exact:true }).click();
+  await expect(page.locator('.saved .account-head')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#model')).toHaveText('连接模型');
+  const stored = JSON.parse(await fs.readFile(path.join(config,'models.json'), 'utf8'));
+  expect(Object.keys(stored)).toEqual(['本地模型']);
+  await checkTask({page, tmp, shot, fixture});
+  expect(errors).toEqual([]);
+  console.log('PASS project geometry, search, import/definition targets, mentions, terminal lifecycle, plan validation and removal');
+} catch (err) {
+  if (page && !page.isClosed()) {
+    console.error((await page.locator('body').innerText()).slice(0,900));
+    await shot('check-failure').catch(() => {});
+  }
+  throw err;
+} finally {
+  await app?.close();
+  await fixture.close();
+  await fs.rm(tmp, { recursive: true, force: true });
+}

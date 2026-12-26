@@ -1,365 +1,242 @@
-// The control only commits a discrete level on release, click or keyboard selection.
+// A single control previews continuously and commits only discrete levels.
 function createThinkingControl(host, sendMessage) {
   const root = host.attachShadow({ mode: "open" });
   root.append(document.getElementById("thinking-template").content.cloneNode(true));
-  const $ = (selector) => root.querySelector(selector);
-  const values = ["low", "medium", "high", "xhigh"];
-  let status = null;
-  let model = "";
-  let requested = null;
-  const modes = [
-    ["日常", "轻松处理日常问题"],
-    ["标准", "兼顾响应速度和推理深度"],
-    ["深入", "多想一步，适合分析与调试"],
-    ["Pro", "深入推演，适合多步任务"],
-  ];
-  const slider = $(".slider"),
-    trigger = $(".trigger"),
-    panel = $(".pop");
+  const $ = selector => root.querySelector(selector);
+  const trigger = $(".trigger");
+  const panel = $(".pop");
+  const slider = $(".slider");
   const rail = $(".rail");
-  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const last = modes.length - 1;
-  let selected = -1;
-  let destination = 0;
-  let animation = 0;
-  let pointer = null;
-
-  const meteorFrames = [
-    { transform: "translate(0,0)", opacity: 0 },
-    { offset: 0.16, opacity: "var(--star-light, 1)" },
-    { offset: 0.82, opacity: "var(--star-light, 1)" },
-    { transform: "translate(calc(100cqw + 50px),15px)", opacity: 0 },
+  const stone = $(".stone");
+  const restore = $(".restore");
+  const modes = [
+    ["low", "日常", "轻松处理日常问题"],
+    ["medium", "标准", "兼顾响应速度和推理深度"],
+    ["high", "深入", "多想一步，适合分析与调试"],
+    ["xhigh", "Pro", "深入推演，适合多步任务"],
   ];
-  const fill = rail.querySelector(".fill");
+  const last = modes.length - 1;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  let status, model, requested, pointer, impact;
+  let busy = false;
+  let armed = false;
+  let railWidth = 0;
+  let dragFrame = 0;
+  let shownIndex;
 
-  const meteorLimit = 10;
-  let intensity = 0;
-  let impactArmed = true;
-  rail.addEventListener("animationend", (event) => {
-    if (event.animationName === "pro-impact") rail.classList.remove("pro-impact");
-  });
-  const stoneSpin = $(".stone").animate(
-    [{ transform: "rotate(0turn)" }, { transform: "rotate(1turn)" }],
-    { duration: 1000, iterations: Infinity, easing: "linear" },
-  );
-  for (let i = fill.childElementCount; i < meteorLimit; i++) {
-    const star = document.createElement("span");
-    star.className = i % 2 ? "meteor far" : "meteor";
-    star.style.top = ((i * 7) % 12) - 2 + "px";
-    fill.append(star);
-  }
-  const meteors = [...rail.querySelectorAll(".meteor")];
-  const currents = meteors.map((star, i) =>
-    star.animate(meteorFrames, {
-      duration: 2450 + ((i * 307) % 800),
-      delay: -370 - i * 619,
-      iterations: Infinity,
-      easing: "linear",
-    }),
-  );
-  for (const motion of currents) {
-    // Start deep inside the infinite loop so reversing near launch stays seamless.
-    motion.currentTime = motion.effect.getTiming().duration * 1000000;
-  }
-  let flowRate = 1;
-  let targetRate = 1;
-  let flowFrame = 0;
-  let previousTime = 0;
-  let lastDragValue = slider.valueAsNumber;
-  let direction = 1;
-
-  function activeRate() {
-    const multiplier = 0.8 + 3.6 * intensity ** 1.8;
-    return direction * multiplier * (pointer === null ? 1 : 2.2);
-  }
-  function syncFlow() {
-    const paused = panel.hidden || document.hidden || reducedMotion.matches;
-    if (paused) rail.classList.remove("pro-impact");
-    cancelAnimationFrame(flowFrame);
-    flowFrame = 0;
-    previousTime = 0;
-    flowRate = targetRate = activeRate();
-    if (paused) stoneSpin.pause();
-    else stoneSpin.play();
-    for (const motion of currents) {
-      if (paused) motion.pause();
-      else motion.play();
-      motion.updatePlaybackRate(flowRate);
-    }
-    rail.toggleAttribute("data-reverse", flowRate < 0);
-  }
-  function easeFlow(time) {
-    const elapsed = previousTime ? time - previousTime : 16;
-    previousTime = time;
-    flowRate += (targetRate - flowRate) * (1 - Math.exp(-elapsed / 75));
-    const done = Math.abs(flowRate - targetRate) < 0.015;
-    if (done) flowRate = targetRate;
-    rail.toggleAttribute("data-reverse", flowRate < 0);
-    for (const motion of currents) motion.updatePlaybackRate(flowRate);
-    flowFrame = done ? 0 : requestAnimationFrame(easeFlow);
-    if (done) previousTime = 0;
-  }
-  function changeFlow(rate) {
-    if (reducedMotion.matches || panel.hidden || document.hidden) return;
-    targetRate = rate;
-    if (!flowFrame) flowFrame = requestAnimationFrame(easeFlow);
-  }
-  reducedMotion.addEventListener("change", syncFlow);
-  document.addEventListener("visibilitychange", syncFlow);
-  syncFlow();
-
-  for (const [index, [label]] of modes.entries()) {
+  const levels = modes.map(([, label], index) => {
     const button = document.createElement("button");
+    button.type = "button";
     button.className = "level";
     button.textContent = label;
     button.onclick = () => commit(index);
     $(".levels").append(button);
-  }
-
-  function showLevel(index) {
-    if (selected === index) return;
-    selected = index;
-    const [label, detail] = modes[index];
-    slider.setAttribute("aria-valuetext", label);
-    $("#name").textContent = label;
-    $("#desc").textContent = detail;
-
-    root.querySelectorAll(".level").forEach((button, i) => {
-      button.setAttribute("aria-pressed", String(i === index));
-    });
-  }
-
-  let displayed = slider.valueAsNumber;
-  let followFrame = 0;
-  let followTime = 0;
-  function paint(position, writeInput = true) {
-    displayed = position;
-    if (writeInput) slider.value = position;
-    // The native thumb travels between its two center points, inset by half its width.
-    const fraction = position / last;
-    // Latch at the end stop. Small motions near the edge shouldn't retrigger recoil.
-    if (fraction < 0.86) {
-      impactArmed = true;
-      rail.classList.remove("pro-impact");
-    }
-    if (fraction >= 0.995 && impactArmed) {
-      impactArmed = false;
-      if (!reducedMotion.matches && !panel.hidden && !document.hidden)
-        rail.classList.add("pro-impact");
-    }
-    intensity = fraction;
-    stoneSpin.updatePlaybackRate(0.12 + 3.88 * fraction ** 2.2);
-    const density = 1 + (meteorLimit - 1) * fraction ** 1.7;
-    meteors.forEach((star, i) => {
-      star.style.setProperty("--star-light", Math.max(0, Math.min(1, density - i)));
-    });
-    const air = Math.max(0, (fraction - 0.42) / 0.58);
-    const heat = air * air * (3 - 2 * air);
-    rail.style.setProperty("--heat", heat);
-    rail.style.setProperty("--wake-length", 0.52 + heat * 0.65);
-    rail.style.setProperty("--rim-width", 1 + 1.6 * heat);
-    changeFlow(activeRate());
-    rail.style.setProperty(
-      "--cut",
-      `calc(${100 * (1 - fraction)}% + ${(2 * fraction - 1) * 15.5}px)`,
-    );
-  }
-
-  function follow(time) {
-    const target = slider.valueAsNumber;
-    const elapsed = followTime ? time - followTime : 16;
-    followTime = time;
-    const response = 6 + 130 * (target / last) ** 2;
-    const next = target + (displayed - target) * Math.exp(-elapsed / response);
-    const arrived = Math.abs(target - next) < 0.002;
-    paint(arrived ? target : next, false);
-    showLevel(Math.round(displayed));
-    followFrame = arrived ? 0 : requestAnimationFrame(follow);
-    if (arrived) followTime = 0;
-  }
-
-  function confirmLevel(index) {
-    const button = $(".levels").children[index];
-    button.classList.add("confirmed");
-    button.onanimationend = () => button.classList.remove("confirmed");
-  }
-
-  function clearConfirmation() {
-    panel.querySelector(".confirmed")?.classList.remove("confirmed");
-  }
-
-  function settle(index, animate = true) {
-    cancelAnimationFrame(followFrame);
-    followFrame = followTime = 0;
-    clearConfirmation();
-    cancelAnimationFrame(animation);
-    destination = index;
-    const start = displayed;
-    if (!animate || reducedMotion.matches || start === index) {
-      paint(index);
-      showLevel(index);
-      if (animate && !reducedMotion.matches) confirmLevel(index);
-      return;
-    }
-    const began = performance.now();
-    const distance = Math.abs(start - index);
-    const duration = 96 + 64 * distance + 36 * index;
-    function frame(time) {
-      const t = Math.min(1, (time - began) / duration);
-      const progress = distance > 0.65 ? t * t * (3 - 2 * t) : 1 - (1 - t) ** 3;
-      paint(start + (index - start) * progress);
-      showLevel(Math.round(displayed));
-      if (t < 1) animation = requestAnimationFrame(frame);
-      else confirmLevel(index);
-    }
-    animation = requestAnimationFrame(frame);
-  }
-
-  slider.addEventListener("pointerdown", (event) => {
-    if (!event.isPrimary || event.button !== 0) return;
-    cancelAnimationFrame(animation);
-    clearConfirmation();
-    rail.classList.add("dragging");
-    lastDragValue = slider.valueAsNumber;
-    pointer = event.pointerId;
-    slider.setPointerCapture(pointer);
-  });
-  slider.addEventListener("input", () => {
-    const position = slider.valueAsNumber;
-    if (pointer !== null && position !== lastDragValue) {
-      direction = Math.sign(position - lastDragValue);
-      changeFlow(activeRate());
-      lastDragValue = position;
-    }
-    if (pointer !== null && !reducedMotion.matches) {
-      if (!followFrame) followFrame = requestAnimationFrame(follow);
-    } else {
-      paint(position);
-      showLevel(Math.round(position));
-    }
-  });
-  function finishPointer(event) {
-    if (pointer !== event.pointerId) return;
-    pointer = null;
-    rail.classList.remove("dragging");
-    changeFlow(activeRate());
-    if (event.type === "pointerup") commit(Math.round(slider.valueAsNumber));
-    else reflect();
-  }
-  slider.addEventListener("pointerup", finishPointer);
-  slider.addEventListener("pointercancel", finishPointer);
-  slider.addEventListener("lostpointercapture", finishPointer);
-  slider.addEventListener("change", () => {
-    if (pointer === null && !panel.hidden) commit(Math.round(slider.valueAsNumber));
-  });
-  slider.addEventListener("keydown", (event) => {
-    const base = pointer === null ? destination : Math.round(slider.valueAsNumber);
-    const targets = {
-      ArrowRight: base + 1,
-      ArrowUp: base + 1,
-      ArrowLeft: base - 1,
-      ArrowDown: base - 1,
-      PageUp: base + 1,
-      PageDown: base - 1,
-      Home: 0,
-      End: last,
-    };
-    if (!(event.key in targets)) return;
-    event.preventDefault();
-    commit(Math.max(0, Math.min(last, targets[event.key])));
+    return button;
   });
 
-  function currentIndex() {
-    if (!status?.enabled) return -1;
-    return values.indexOf(status.effort);
-  }
+  const selected = () => status?.enabled ? modes.findIndex(([value]) => value === status.effort) : -1;
+  const canWrite = () => !!status && !busy;
   function caption() {
-    const index = currentIndex();
     if (!status) return "—";
     if (!status.enabled) return "已关闭";
-    return index >= 0 ? modes[index][0] : status.effort || "模型默认";
+    return modes[selected()]?.[1] || status.effort || "模型默认";
   }
-  function reflect() {
-    const index = currentIndex();
-    settle(status?.effort === "max" && status.enabled ? last : Math.max(index, 0), false);
-    if (index < 0) {
-      selected = -1;
-      $("#name").textContent = caption();
-      $("#desc").textContent = "选择档位以调整下一条消息的思考强度";
-      slider.setAttribute("aria-valuetext", caption());
-      for (const button of $(".levels").children) button.setAttribute("aria-pressed", "false");
+
+  function paint(value, index, preview = false) {
+    const fraction = value / last;
+    rail.style.setProperty("--rock-x", (railWidth * fraction) + "px");
+    rail.style.setProperty("--fill", index < 0 ? 0 : fraction);
+    rail.style.setProperty("--wake-scale", preview ? .46 : .24);
+    rail.style.setProperty("--wake-opacity", index < 0 ? 0 : .78);
+    const [, label = caption(), description = "选择档位以调整下一条消息的思考强度"] = modes[index] || [];
+    if (shownIndex !== index || $("#name").textContent !== label) {
+      shownIndex = index;
+      slider.setAttribute("aria-valuetext", label);
+      $("#name").textContent = label;
+      $("#desc").textContent = description;
+      levels.forEach((button, i) => button.setAttribute("aria-pressed", String(i === index)));
     }
-    trigger.querySelector("b").textContent = caption();
+
+    if (!preview || reduced.matches || document.hidden || !canWrite()) return;
+    if (fraction < 0.86) armed = true;
+    if (fraction >= 0.995 && armed) {
+      armed = false;
+      impact?.cancel();
+      impact = stone.animate([
+        { transform: "translateX(-2px)" }, { transform: "translateX(1px)", offset: 0.55 },
+        { transform: "translateX(0)" },
+      ], { duration: 140, easing: "ease-out" });
+    }
   }
+
+  function reflect() {
+    const index = selected();
+    slider.value = status?.enabled && status.effort === "max" ? last : Math.max(0, index);
+    armed = slider.valueAsNumber / last < 0.86;
+    paint(slider.valueAsNumber, index);
+  }
+
+  function cancelPreview() {
+    cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    const captured = pointer;
+    pointer = undefined;
+    rail.removeAttribute("data-dragging");
+    if (captured !== undefined && slider.hasPointerCapture(captured)) slider.releasePointerCapture(captured);
+    impact?.cancel();
+    reflect();
+  }
+
   function commit(index) {
-    if (trigger.disabled || !status) return;
-    const level = values[index];
+    if (!canWrite()) return;
+    cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    const level = modes[index][0];
     if (level !== (requested ?? (status.enabled && status.effort))) {
-      if (!sendMessage({ op: "thinking_level", model, level })) return;
+      if (!sendMessage({ op: "thinking_level", model, level }, error => {
+        if (requested !== level) return;
+        requested = undefined;
+        reflect();
+        reportFailure(error);
+      })) { reflect(); return; }
       requested = level;
     }
-    settle(index);
+    slider.value = index;
+    paint(index, index);
   }
-  function toggle(open) {
+
+  slider.onpointerdown = event => {
+    if (!canWrite() || !event.isPrimary || event.button !== 0) return;
+    rail.toggleAttribute("data-dragging", true);
+    pointer = event.pointerId;
+    slider.setPointerCapture(pointer);
+  };
+  slider.oninput = () => {
+    if (dragFrame) return;
+    dragFrame = requestAnimationFrame(() => {
+      dragFrame = 0;
+      const value = slider.valueAsNumber;
+      paint(value, Math.round(value), pointer !== undefined);
+    });
+  };
+  slider.onpointerup = event => {
+    if (pointer !== event.pointerId) return;
+    pointer = undefined;
+    rail.removeAttribute("data-dragging");
+    commit(Math.round(slider.valueAsNumber));
+  };
+  slider.onpointercancel = slider.onlostpointercapture = event => {
+    if (pointer === event.pointerId) cancelPreview();
+  };
+  slider.onchange = () => {
+    if (pointer === undefined && !panel.hidden) commit(Math.round(slider.valueAsNumber));
+  };
+  slider.onkeydown = event => {
+    const index = Math.round(slider.valueAsNumber);
+    const targets = { ArrowRight: index + 1, ArrowUp: index + 1, PageUp: index + 1,
+      ArrowLeft: index - 1, ArrowDown: index - 1, PageDown: index - 1, Home: 0, End: last };
+    if (!Object.hasOwn(targets, event.key) || !canWrite()) return;
+    event.preventDefault();
+    commit(Math.max(0, Math.min(last, targets[event.key])));
+  };
+
+  function positionPanel() {
+    if (panel.hidden) return;
+    railWidth = rail.clientWidth;
+    paint(slider.valueAsNumber, pointer === undefined ? shownIndex ?? selected() : Math.round(slider.valueAsNumber));
+    if (host.hasAttribute("data-inline")) return;
+    const anchor = host.closest(".composer");
+    const box = anchor.getBoundingClientRect();
+    const rect = trigger.getBoundingClientRect();
+    const left = Math.min((rect.left + rect.right - panel.offsetWidth) / 2 - box.left, box.width - panel.offsetWidth);
+    const room = anchor.closest(".conversation").getBoundingClientRect();
+    const above = box.top - room.top - 20;
+    const below = room.bottom - box.bottom - 20;
+    const flip = above < panel.scrollHeight && below > above;
+    panel.toggleAttribute("data-below", flip);
+    panel.style.setProperty("--max-height", Math.max(40, flip ? below : above) + "px");
+    panel.style.setProperty("--offset", Math.max(0, left) + "px");
+  }
+
+  function toggle(open, returnFocus = false) {
     if (open === !panel.hidden) return;
     panel.hidden = !open;
     trigger.setAttribute("aria-expanded", String(open));
+    host.toggleAttribute("data-open", open);
     if (open) {
+      document.dispatchEvent(new Event("feiyu:thinking"));
       positionPanel();
-      slider.focus();
+      (busy ? trigger : slider).focus({ preventScroll: busy });
     } else {
-      pointer = null;
-      rail.classList.remove("dragging");
-      reflect();
+      cancelPreview();
+      if (returnFocus) trigger.focus();
     }
-    syncFlow();
   }
-  function positionPanel() {
-    if (panel.hidden) return;
-    const right = trigger.getBoundingClientRect().right;
-    panel.style.setProperty("--offset", Math.min(0, right - panel.offsetWidth - 12) + "px");
+
+  function reportFailure(error) {
+    $("#desc").textContent = "设置未送出：" + error.message;
   }
-  window.addEventListener("resize", positionPanel);
-  trigger.onclick = () => toggle(panel.hidden);
-  const restore = $(".restore");
+  panel.tabIndex = -1;
+  trigger.onclick = () => toggle(panel.hidden, true);
   restore.onclick = () => {
+    if (!canWrite() || requested === "default") return;
     slider.focus();
-    if (sendMessage({ op: "thinking_level", model, level: "default" })) requested = "default";
+    if (sendMessage({ op: "thinking_level", model, level: "default" }, error => {
+      requested = undefined;
+      reflect();
+      reportFailure(error);
+    })) requested = "default";
   };
-  document.addEventListener("pointerdown", (e) => {
-    if (!e.composedPath().includes(host)) toggle(false);
+  window.addEventListener("resize", positionPanel);
+  const resize = new ResizeObserver(positionPanel);
+  resize.observe(rail);
+  resize.observe(host.closest(".composer"));
+  window.addEventListener("blur", () => toggle(false));
+  reduced.addEventListener("change", () => impact?.cancel());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) toggle(false); });
+  document.addEventListener("pointerdown", event => {
+    if (!event.composedPath().includes(host)) toggle(false);
   });
-  root.addEventListener("focusout", (e) => {
-    if (!root.contains(e.relatedTarget)) toggle(false);
+  document.addEventListener("feiyu:close-thinking", () => toggle(false));
+  root.addEventListener("focusout", event => {
+    if (!root.contains(event.relatedTarget)) toggle(false);
   });
-  root.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !panel.hidden) {
-      e.stopPropagation();
-      e.preventDefault();
-      trigger.focus();
-      toggle(false);
+  root.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !panel.hidden) {
+      event.stopPropagation();
+      event.preventDefault();
+      toggle(false, true);
     }
   });
-  return function update(s = {}) {
-    const next = s.ready ? s.thinking : null;
-    const changed =
-      model !== s.name || status?.effort !== next?.effort || status?.enabled !== next?.enabled;
-    if (!next || model !== s.name) requested = null;
-    model = s.name || "";
+
+  return function update(state = {}) {
+    const next = state.ready ? state.thinking : null;
+    const modelChanged = model !== state.name;
+    const locked = !!state.busy || !!state.approval;
+    const changed = modelChanged || status?.effort !== next?.effort
+      || status?.enabled !== next?.enabled || busy !== locked;
+    if (!next || modelChanged || requested === next.effort || (requested === "default" && !next.overridden))
+      requested = undefined;
+    model = state.name;
     status = next;
-    trigger.disabled = !next || !!s.busy;
-    trigger.title = !next
-      ? "连接模型后可调整思考强度"
-      : s.busy
-        ? "本轮结束后可调整"
-        : "调整思考强度";
-    if (trigger.disabled) toggle(false);
-    restore.hidden = !next?.overridden;
-    const acknowledged = next && requested === next.effort && next.enabled;
-    if (acknowledged || (requested === "default" && !next?.overridden)) requested = null;
-    if (changed) {
-      trigger.querySelector("b").textContent = caption();
-      if (panel.hidden || (!requested && !acknowledged)) reflect();
+    busy = locked;
+    if (changed) cancelPreview();
+    trigger.disabled = !status;
+    trigger.querySelector("b").textContent = caption();
+    trigger.setAttribute("aria-label", "思考强度 · " + caption() + (busy ? " · 本轮结束后可调整" : ""));
+    if (busy) {
+      trigger.setAttribute("aria-describedby", "locked-effort");
+      if (root.activeElement && root.activeElement !== trigger) trigger.focus();
+    } else trigger.removeAttribute("aria-describedby");
+    slider.disabled = restore.disabled = !canWrite();
+    levels.forEach(button => { button.disabled = !canWrite(); });
+    $(".locked").hidden = !busy;
+    restore.hidden = !next?.overridden || busy;
+    if (!status || modelChanged) toggle(false);
+    const inline = !!state.approval;
+    if (host.hasAttribute("data-inline") !== inline) {
+      host.toggleAttribute("data-inline", inline);
+      positionPanel();
     }
   };
 }

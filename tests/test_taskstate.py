@@ -68,7 +68,6 @@ class TaskTests(unittest.TestCase):
     def executor(self):
         from feiyu.tools import Toolbox
         box = Toolbox(self.root)
-        self.addCleanup(box.lsp.close)
         box.execution.durable = (self.store, self.state)
         return box.execution
 
@@ -273,7 +272,6 @@ class RecoveryClosureTests(unittest.TestCase):
         agent = Feiyu(self.root)
         agent.backend = FakeBackend([('model says passed', [])])
         agent.name = 'fake'
-        self.addCleanup(agent.toolbox.lsp.close)
         self.addCleanup(lambda: agent._task_store.close() if agent._task_store else None)
         return agent
 
@@ -407,11 +405,10 @@ class RecoveryClosureTests(unittest.TestCase):
         agent, tracer = Mock(), Mock()
         failure = PersistenceError('checkpoint failed')
         agent._task_checkpoint.side_effect = failure
-        agent.toolbox.lsp.close.side_effect = OSError('also failed')
         with self.assertRaises(PersistenceError) as caught:
             _finish(agent, tracer, 1)
         self.assertIs(caught.exception, failure)
-        for cleanup in (agent.toolbox.lsp.close, agent.toolbox.mcp.close,
+        for cleanup in (agent.toolbox.mcp.close,
                         agent.toolbox.shell_reset, agent.toolbox.jobs.kill_all):
             cleanup.assert_called_once()
 

@@ -4,7 +4,7 @@
 
 **agent 跑在宿主机，不跑在容器里。** 实例镜像里的 python 常是 3.6~3.9（django、
 sympy 的老版本都要），而 feiyu 要 3.10+；而且它的 `read_file` / `write_file` /
-`search` 全是宿主机路径。把 feiyu 装进 4503 个镜像既慢又脏，沙箱、LSP、jobs
+`search` 全是宿主机路径。把 feiyu 装进 4503 个镜像既慢又脏，沙箱和 jobs
 还要在容器里重配一遍。mini-swe-agent 也是这个架构，head-to-head 才算同构。
 
 **仓库用 `docker cp` 弄出来，不 git clone。** 拿到的是精确的 base commit、

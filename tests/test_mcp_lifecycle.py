@@ -71,7 +71,6 @@ try:
 ''' + '\n'.join(' '+line for line in body.splitlines()) + '''
 finally:
  box.mcp.close()
- box.lsp.close()
  a._task_store.close()
 ''')
 

@@ -11,13 +11,16 @@
 早就导入完了，直接调 `_isolate()` 再断言 `keys.STORE` 会得到一个假的绿灯。
 """
 
+import io
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -242,14 +245,20 @@ class TestJot(unittest.TestCase):
         from evals.suites import Case, Result
         case = Case(name="x", prompt="p", setup=lambda r: None,
                     check=lambda r, a, h: Result(ok=True))
-        run._jot("", case, 0, {"ok": True}, "m", "auto")     # 不该抛
+        with patch.object(run, "open", create=True) as opened:
+            run._jot("", case, 0, {"ok": True}, "m", "auto")
+        opened.assert_not_called()
 
     def test_写不进去也不该把跑分带走(self):
         from evals import run
         from evals.suites import Case, Result
         case = Case(name="x", prompt="p", setup=lambda r: None,
                     check=lambda r, a, h: Result(ok=True))
-        run._jot("/根本不存在的目录/out.jsonl", case, 0, {"ok": True}, "m", "auto")
+        with tempfile.TemporaryDirectory() as tmp, redirect_stderr(io.StringIO()) as err:
+            path = Path(tmp) / "missing" / "out.jsonl"
+            run._jot(str(path), case, 0, {"ok": True}, "m", "auto")
+            self.assertFalse(path.exists())
+            self.assertIn(str(path), err.getvalue())
 
 
 if __name__ == "__main__":

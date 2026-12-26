@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # 一行装好 Biscuit（桌面版 + 终端版），不用 sudo、不用 Python：
 #
-#   curl -fsSL https://raw.githubusercontent.com/feiyuceng06-prog/Biscuit/main/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/feiyuzeng2006/Biscuit/main/get.sh | bash
 #
 # 装的是 Releases 里最新的 AppImage：不挂载，解开放进用户目录，所以也不要 libfuse2；
 # 包里自带的后端就是完整的终端版 feiyu。再跑一遍就是升级。
-# 已经有 AppImage 文件（比如在别的机器上下好拷过来）：bash get.sh Feiyu-x.y.z.AppImage
+# 已经有 AppImage 文件（比如在别的机器上下好拷过来）：bash get.sh Biscuit-x.y.z.AppImage <官方 SHA256>
 set -euo pipefail
 
-REPO=feiyuceng06-prog/Biscuit
+REPO=feiyuzeng2006/Biscuit
+RELEASES="https://github.com/$REPO/releases"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 BASE="$DATA/feiyu-desktop"
 BIN="$HOME/.local/bin"
@@ -22,9 +23,11 @@ has()  { command -v "$1" >/dev/null 2>&1; }
 
 usage() {
   cat <<'HELP'
-用法: get.sh [AppImage 文件]
+用法: get.sh [AppImage 文件 官方SHA256]
 
-不给文件就从 GitHub Releases 下最新的一版。程序装进 ~/.local/share/feiyu-desktop，
+不给文件就读取 GitHub Releases 的官方 SHA256SUMS，按配置的镜像顺序下载，最后尝试 GitHub。
+BISCUIT_UPDATE_MIRROR 接受逗号或空格分隔的 HTTPS 下载基址。设为 gh-proxy 可选用第三方免费镜像 gh-proxy.com。
+程序装进 ~/.local/share/feiyu-desktop，
 feiyu（终端版）和 feiyu-desktop（桌面版）两个命令放在 ~/.local/bin，应用菜单里叫 Biscuit。
 不用 sudo。~/.local/bin 不在 PATH 里的话，往 ~/.bashrc（zsh 是 ~/.zshrc，fish 是
 ~/.config/fish/conf.d/feiyu.fish）加一行，新开的终端就找得到 feiyu；不想改就设 FEIYU_NO_MODIFY_PATH=1。
@@ -33,42 +36,69 @@ HELP
 }
 
 fetch() {
-  if has curl; then curl -fsSL "$1"; else wget -qO- "$1"; fi
+  if has curl; then
+    curl -qfsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+      --connect-timeout 5 --max-time 12 "$1"
+  else
+    timeout 12 wget --no-config -q --https-only --tries=1 --timeout=5 --max-redirect=5 -O - "$1"
+  fi
 }
 
 download() {
+  local url=$1 file=$2 connect=$3
   if has curl; then
-    curl -fL --progress-bar -o "$2" "$1"
+    curl -qfsSL --proto '=https' --proto-redir '=https' --max-redirs 5 \
+      --connect-timeout "$connect" --speed-limit 1024 --speed-time 12 \
+      --max-time 900 --max-filesize 1073741824 -o "$file" "$url"
   else
-    wget -q --show-progress -O "$2" "$1" || wget -q -O "$2" "$1"
+    timeout 900 wget --no-config -q --https-only --tries=1 --dns-timeout="$connect" \
+      --connect-timeout="$connect" --read-timeout=12 --max-redirect=5 -O "$file" "$url"
   fi
 }
 
-landed() {
-  if has curl; then
-    curl -fsSLI -o /dev/null -w '%{url_effective}' "$1"
-  else
-    wget -S --spider "$1" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tail -n1 | tr -d '\r'
-  fi
+verify_sha256() {
+  local actual
+  actual=$(sha256sum < "$1") || return 1
+  [[ ${actual%% *} == "$2" ]]
 }
 
-latest_url() {
-  local url tag candidate brand
-  url=$(fetch "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-        | grep -o 'https://[^"]*\.AppImage' | head -n1) || true
-  if [ -z "$url" ]; then
-    # 接口按出口 IP 限流（一小时 60 次），被限了就看 /releases/latest 跳到了哪个标签
-    tag=$(landed "https://github.com/$REPO/releases/latest" 2>/dev/null) || true
-    tag=${tag##*/}
-    case "$tag" in
-      desktop-v[0-9]*)
-        for brand in Biscuit Feiyu; do
-          candidate="https://github.com/$REPO/releases/download/$tag/$brand-${tag#desktop-v}.AppImage"
-          if landed "$candidate" >/dev/null 2>&1; then url=$candidate; break; fi
-        done ;;
-    esac
-  fi
-  printf '%s' "$url"
+download_latest() {
+  local image=$1 manifest line digest='' asset='' tag base url connect
+  local pattern='^([0-9a-f]{64})[[:space:]]+\*?((Biscuit|Feiyu)-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.AppImage)$'
+  manifest=$(fetch "$RELEASES/latest/download/SHA256SUMS" 2>/dev/null) \
+    || die '获取官方 SHA256SUMS 失败。也可以在其他设备上下载 AppImage 和官方校验值，再离线安装。'
+  while IFS= read -r line; do
+    if [[ ${line%$'\r'} =~ $pattern ]]; then
+      [ -z "$asset" ] || die '官方 SHA256SUMS 中有多个 AppImage，无法确定安装包'
+      digest=${BASH_REMATCH[1]}
+      asset=${BASH_REMATCH[2]}
+      tag="desktop-v${BASH_REMATCH[4]}.${BASH_REMATCH[5]}.${BASH_REMATCH[6]}"
+    fi
+  done <<< "$manifest"
+  [ -n "$asset" ] || die '官方 SHA256SUMS 中没有可用的 AppImage 校验值'
+
+  local mirror_list=${BISCUIT_UPDATE_MIRROR:-} bad_digest=0
+  local -a mirrors
+  mirror_list=${mirror_list//,/ }
+  mirror_list=${mirror_list//$'\n'/ }
+  read -r -a mirrors <<< "$mirror_list"
+  local official="$RELEASES/download"
+  say "下载 $asset 并校验 SHA256"
+  for base in "${mirrors[@]}" "$official"; do
+    if [ "$base" = gh-proxy ]; then base="https://gh-proxy.com/$official"; fi
+    [[ $base =~ ^https://[^/@?#]+(/[^?#]*)?$ ]] || continue
+    while [[ $base == */ ]]; do base=${base%/}; done
+    url="$base/$tag/$asset"
+    connect=5
+    [ "$base" != "$official" ] || connect=10
+    if download "$url" "$image" "$connect" 2>/dev/null; then
+      if verify_sha256 "$image" "$digest"; then return 0; fi
+      bad_digest=1
+    fi
+    rm -f -- "$image"
+  done
+  [ "$bad_digest" = 0 ] || die '安装包 SHA256 校验失败，没有可用的已验证下载'
+  die '下载源连接失败或传输中断，请稍后重试'
 }
 
 write_shim() {
@@ -107,12 +137,13 @@ main() {
     -h|--help) usage; return 0 ;;
     -*) die "未知参数：$1（bash get.sh --help 看用法）" ;;
   esac
-  [ "$(uname -s)" = Linux ] || die '现在只有 Linux 的包，macOS 和 Windows 的还没有'
+  [ "$(uname -s)" = Linux ] || die "此脚本适用于 Linux。Windows 请下载 .exe 安装包：https://github.com/$REPO/releases/latest"
   case "$(uname -m)" in
     x86_64|amd64) ;;
     *) die "现在只有 x86_64 的包，这台是 $(uname -m)；可以从源码装：https://github.com/$REPO" ;;
   esac
-  has curl || has wget || die '需要 curl 或 wget'
+  [ $# -le 2 ] || die '参数过多（bash get.sh --help 看用法）'
+  has sha256sum || die '需要 sha256sum 来校验安装包'
 
   mkdir -p "$BASE" "$BIN" || die "建不了 $BASE"
   local tmp
@@ -123,13 +154,15 @@ main() {
   local image="$tmp/Feiyu.AppImage"
   if [ -n "${1:-}" ]; then
     [ -f "$1" ] || die "找不到文件：$1"
+    local digest=${2:-}
+    digest=${digest#sha256:}
+    digest=${digest,,}
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || die '离线安装需要官方 SHA256 校验值作为第二个参数'
     cp -- "$1" "$image" || die "读不了 $1"
+    verify_sha256 "$image" "$digest" || die '安装包 SHA256 校验失败'
   else
-    local url
-    url=$(latest_url)
-    [ -n "$url" ] || die '问不到最新版的下载地址（连不上 GitHub？）。也可以在别处下好 AppImage，再 bash get.sh 那个文件'
-    say "下载 ${url##*/}"
-    download "$url" "$image" || die '下载失败，检查一下网络再重跑'
+    has curl || has wget || die '需要 curl 或 wget'
+    download_latest "$image"
   fi
   chmod +x "$image"
 
@@ -218,7 +251,7 @@ DESKTOP_ENTRY
   if [ -n "$rc" ]; then
     say "已经往 ${rc/#"$HOME"/\~} 加了一行，好让终端找得到 ~/.local/bin 里的命令"
   fi
-  say '第一次打开会请你「连接模型」：选个接口、贴上 key 就能用'
+  say '打开 Biscuit 后选择项目文件夹。需要发送任务时，点「连接模型」配置服务。'
   if [ -n "$missing" ]; then
     warn "桌面版还缺这些系统库：$missing（装上才开得了窗口，终端版不受影响）"
   fi

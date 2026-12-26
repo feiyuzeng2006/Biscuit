@@ -9,6 +9,7 @@ import tempfile
 import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tests.test_presentation_content import package_parts, write_deck
 from tests.test_sdk_worker import SDKWorkerTests
 
 binary = str(Path(sys.argv[1]).resolve())
@@ -26,6 +27,10 @@ for encoding in ('cp936', 'cp1252'):
                        XDG_CONFIG_HOME=str(root/'config'), XDG_STATE_HOME=str(root/'state'),
                        XDG_DATA_HOME=str(root/'data'), XDG_CACHE_HOME=str(root/'cache'),
                        PYTHONIOENCODING=encoding+':strict', PYTHONUTF8='0')
+            check_pptx = encoding == 'cp936' and not anthropic
+            if check_pptx:
+                write_deck(root / '商务样例.pptx', package_parts())
+                (root / '损坏样例.pptx').write_bytes(b'invalid pptx')
             for resume in (False, True):
                 args = [binary, '--serve', '--own-window', '-w', directory, '-m', 'offline']
                 if resume:
@@ -57,7 +62,10 @@ for encoding in ('cp936', 'cp1252'):
                     for target, value in [('offline', level), ('previous-model', 'default')]:
                         command = {'op': 'thinking_level', 'model': target, 'level': value}
                         proc.stdin.write((json.dumps(command) + '\n').encode())
-                    proc.stdin.write((json.dumps({'op':'prompt', 'text':TEXT}, ensure_ascii=False)+'\n').encode('utf-8'))
+                    prompt = TEXT
+                    if check_pptx and not resume:
+                        prompt += ' @商务样例.pptx @损坏样例.pptx'
+                    proc.stdin.write((json.dumps({'op':'prompt', 'text':prompt}, ensure_ascii=False)+'\n').encode('utf-8'))
                     proc.stdin.flush()
                     while True:
                         row = rows.get(timeout=30)
@@ -71,6 +79,13 @@ for encoding in ('cp936', 'cp1252'):
                         assert requests[-1]['thinking'] == {'type': 'adaptive'}, requests[-1]
                     else:
                         assert requests[-1]['reasoning_effort'] == level, requests[-1]
+                    if check_pptx and not resume:
+                        message = requests[-1]['messages'][-1]['content']
+                        valid, invalid = message.split('----- 损坏样例.pptx -----', 1)
+                        assert '分段标题' in valid and '演讲者备注' in valid, valid
+                        assert '[["1", "48"], ["0", "26"]]' in valid, valid
+                        assert 'ZIP 包损坏' in invalid, invalid
+                        print('PASS: frozen dialogue reads PPTX mentions and reports invalid files')
                     assert 'answer' in json.dumps(received), received
                     assert TEXT in json.dumps(received, ensure_ascii=False), received
                     proc.stdin.close()

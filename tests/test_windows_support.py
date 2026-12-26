@@ -29,4 +29,3 @@ class ShellPaths(unittest.TestCase):
                 self.assertEqual(Path(box.cwd).resolve(), (root / 'sub dir').resolve())
             finally:
                 box.shell_reset()
-                box.lsp.close()

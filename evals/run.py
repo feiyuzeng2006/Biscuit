@@ -149,7 +149,6 @@ def _drive(case, root, handle, model, mode, began):
     rounds = sum(1 for m in agent.backend.messages if m.get("role") == "assistant")
     tools = sum(1 for m in agent.backend.messages if m.get("role") == "tool")
     agent.toolbox.jobs.kill_all()
-    agent.toolbox.lsp.close()       # 用了 symbol 的话这儿会留一个语言服务器进程
     agent.toolbox.shell_reset()
     # context 是收尾时那次请求的规模：历史瘦身管不管用，看这个数随轮数涨多快
     return {"ok": ok, "why": why, "s": spent, "rounds": rounds,

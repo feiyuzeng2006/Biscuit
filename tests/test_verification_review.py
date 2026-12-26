@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from feiyu import hooks, session, verification as v, lsp
+from feiyu import hooks, session, verification as v
 from tests.test_agent import Base, quiet
 
 
@@ -88,7 +88,6 @@ class ReviewEntrances(Base):
         with patch.object(sys, 'argv', ['feiyu', '-w', self.tmp.name]), \
              patch.object(cli, 'Feiyu', return_value=self.agent), \
              patch.object(sys.stdin, 'isatty', return_value=True), \
-             patch.object(cli.ide_mod, 'Link'), \
              patch.object(cli.ui, 'enter_screen'), \
              patch.object(cli.ui, 'InputBox') as box, \
              patch.object(cli, '_finish', return_value=0):
@@ -152,35 +151,6 @@ class ReviewEntrances(Base):
         with contextlib.redirect_stdout(out):
             self.agent.send('hello')
         self.assertNotIn('验证：', out.getvalue())
-
-    def test_real_lsp_process_write_restore_and_live_server(self):
-        # Minimal local JSON-RPC server: writes/restores before responding and
-        # stays alive. Exercises Pool/Client via the actual symbol tool.
-        script = Path(self.tmp.name) / 'server.py'
-        script.write_text('''import sys,json,pathlib
-p=pathlib.Path('a.py'); old=p.read_bytes(); p.write_text('changed'); p.write_bytes(old)
-while True:
- line=sys.stdin.buffer.readline()
- if not line: break
- if not line.lower().startswith(b'content-length:'): continue
- n=int(line.split(b':')[1]); sys.stdin.buffer.readline(); msg=json.loads(sys.stdin.buffer.read(n))
- if 'id' in msg:
-  result={'capabilities':{}} if msg['method']=='initialize' else []
-  raw=json.dumps({'jsonrpc':'2.0','id':msg['id'],'result':result}).encode()
-  sys.stdout.buffer.write(b'Content-Length: '+str(len(raw)).encode()+b'\\r\\n\\r\\n'+raw);sys.stdout.buffer.flush()
-''')
-        self.verify()
-        epoch = self.agent.verifications.epoch
-        with patch.object(lsp, 'server_for', return_value=[sys.executable, str(script)]):
-            try:
-                result = self.agent.toolbox.run('symbol', {'action': 'outline', 'path': 'a.py'})
-                self.assertFalse(result.is_error, result.content)
-                self.assertGreater(self.agent.verifications.epoch, epoch)
-                self.assertEqual(self.path.read_text(), 'old')
-                self.assertIsNone(self.agent.verified_ok)
-                self.assertEqual(self.verify()['validity'], 'unknown')
-            finally:
-                self.agent.toolbox.lsp.close()
 
     def test_fsync_failure_keeps_execution_and_exit_code(self):
         from types import SimpleNamespace

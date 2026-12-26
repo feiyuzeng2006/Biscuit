@@ -125,7 +125,11 @@ class TestForget(Base):
         self.assertEqual(self.facts(), [])
 
     def test_清空不存在的也不崩(self):
-        memory.clear("/从来没记过的目录")
+        other = "/从来没记过的目录"
+        before = self.facts()
+        self.assertEqual(memory.clear(other), 0)
+        self.assertEqual(memory.load(other), [])
+        self.assertEqual(self.facts(), before)
 
 
 class TestLoad(Base):

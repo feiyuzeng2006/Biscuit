@@ -37,6 +37,20 @@ test('uploads cannot overwrite files or escape via upload directory symlinks', a
   assert.deepEqual(await fs.readdir(outside), []);
 });
 
+test('attachment names remain regular files on Windows', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'biscuit-upload-name-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  for (const [name, expected] of [['NUL.txt', '_NUL.txt'], ['COM¹.log', '_COM¹.log'], ['报告.txt. ', '报告.txt']]) {
+    const saved = await uploadFile(root, name, [65]);
+    assert.equal(saved, `.feiyu/uploads/${expected}`);
+    assert.equal(await fs.readFile(path.join(root, saved), 'utf8'), 'A');
+  }
+  if (process.platform === 'win32') {
+    await assert.rejects(underRoot(root, 'C:relative'), /Windows 文件路径/);
+    await assert.rejects(underRoot(root, 'file.txt:stream'), /Windows 文件路径/);
+  }
+});
+
 test('directory browsing sorts folders and hides dependency trees', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'feiyu-list-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

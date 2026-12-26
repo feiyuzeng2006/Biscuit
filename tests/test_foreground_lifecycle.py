@@ -40,7 +40,6 @@ try:
 finally:
     c.cancel()
     a.toolbox.jobs.kill_all()
-    a.toolbox.lsp.close()
     a._task_store.close()
     patcher.stop()
 ''')

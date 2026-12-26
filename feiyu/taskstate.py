@@ -288,6 +288,7 @@ class TaskState:
                     raise ValueError('started')
                 if 'local_path' in operation:
                     local_relative_path(operation['local_path'])
+                # Old journals can still contain service records from earlier versions.
                 if operation['state'] == 'serving' and operation.get('kind') != 'lsp-service':
                     raise ValueError('serving requires LSP service')
                 if operation.get('kind') == 'lsp-service':
@@ -529,24 +530,6 @@ class TaskStore:
                 if self.root.resolve() in candidate.parents:
                     op['local_path'] = str(candidate.relative_to(self.root.resolve()))
             op['before'] = self.observe(op)
-            state.operations.append(op)
-            self.save(state)
-            return op
-
-    def prepare_service(self, state, active, argv):
-        import uuid
-        with self._mutex:
-            self.activate(state)
-            if self.blocked or any(o['state'] in ('prepared', 'running', 'unknown')
-                    and o is not active for o in state.operations):
-                raise PersistenceError('LSP service has unresolved operations')
-            op = dict(id=uuid.uuid4().hex, call_id=active.get('call_id') if active else None,
-                name='lsp-service', kind='lsp-service', source='symbol-lifecycle',
-                cwd=str(self.root), state='prepared', sequence=len(state.operations)+1,
-                started=time.time(), parameter_digest=hashlib.sha256(json.dumps(argv).encode()).hexdigest(),
-                service_status='prepared', lifecycle_only=True,
-                parent_operation_id=active['id'] if active else None,
-                authorization=active.get('authorization') if active else 'caller-boundary; not a reusable grant')
             state.operations.append(op)
             self.save(state)
             return op

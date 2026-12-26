@@ -4,13 +4,23 @@ import path from 'node:path';
 
 export const MAX_FILE = 2 * 1024 * 1024;
 export const MAX_IMAGE = 32 * 1024 * 1024;
+const WINDOWS_DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])[ ]*(?:\.|$)/i;
 export function contained(root, target) {
   const rel = path.relative(root, target);
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 }
 export async function underRoot(root, requested = '.') {
+  return resolveUnderRoot(await fs.realpath(root), requested);
+}
+
+async function resolveUnderRoot(base, requested) {
   if (typeof requested !== 'string') throw new Error('路径必须是文本');
-  const base = await fs.realpath(root);
+  if (process.platform === 'win32') {
+    const relative = requested.replace(/^[a-z]:[\\/]/i, '');
+    if (relative.includes(':') || /^[\\/]{2}[?.][\\/]/.test(relative) ||
+        relative.split(/[\\/]/).some(part => WINDOWS_DEVICE.test(part)))
+      throw new Error('请使用普通的 Windows 文件路径');
+  }
   const target = await fs.realpath(path.resolve(base, requested));
   if (!contained(base, target)) throw new Error('这个路径不在工作区内');
   return target;
@@ -31,13 +41,14 @@ export async function readBounded(root, requested, limit) {
   } finally { await file.close(); }
 }
 export async function listFiles(root, requested = '.') {
-  const target = await underRoot(root, requested);
+  const base = await fs.realpath(root);
+  const target = await resolveUnderRoot(base, requested);
   const entries = await fs.readdir(target, { withFileTypes: true });
   return entries.filter(e => (e.isFile() || e.isDirectory() || e.isSymbolicLink()))
     .filter(e => !['.git', 'node_modules', '.venv', '__pycache__'].includes(e.name))
     .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
     .slice(0, 2000).map(e => ({ name: e.name, directory: e.isDirectory(),
-      path: path.relative(root, path.join(target, e.name)).split(path.sep).join('/') }));
+      path: path.relative(base, path.join(target, e.name)).split(path.sep).join('/') }));
 }
 export async function previewFile(root, requested) {
   const ext = path.extname(requested).toLowerCase();
@@ -52,8 +63,9 @@ export async function uploadFile(root, name, data) {
   if (!Array.isArray(data) || data.length > MAX_IMAGE || data.some(n => !Number.isInteger(n) || n < 0 || n > 255)) {
     throw new Error('附件无效或超过 32 MB');
   }
-  const safe = String(name).split(/[\\/]/).at(-1).replace(/[\x00-\x1f:*?"<>|]/g, '_')
-    .replace(/^\.+/, '').trim().slice(0, 120) || 'upload';
+  let safe = String(name).split(/[\\/]/).at(-1).replace(/[\x00-\x1f:*?"<>|]/g, '_')
+    .trimStart().replace(/^\.+/, '').slice(0, 120).replace(/[ .]+$/, '') || 'upload';
+  if (WINDOWS_DEVICE.test(safe)) safe = '_' + safe;
   // Check each directory before writing, including pre-existing symlinks.
   for (const relative of ['.feiyu', '.feiyu/uploads']) {
     await fs.mkdir(path.join(root, relative), { recursive: true });

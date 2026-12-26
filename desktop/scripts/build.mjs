@@ -7,9 +7,27 @@ await rm(path.join(root, 'dist'), { recursive: true, force: true });
 await mkdir(path.join(root, 'dist'), { recursive: true });
 await cp(path.join(root, 'ui'), path.join(root, 'dist'), { recursive: true });
 await cp(path.join(root, 'icons/256.png'), path.join(root, 'dist/icon.png'));
-await build({ entryPoints: [path.join(root, 'renderer/workbench.jsx')], bundle: true,
-  outfile: path.join(root, 'dist/workbench.js'), loader: { '.jpg': 'dataurl' }, format: 'iife', jsx: 'automatic', minify: true,
+const syntax = await build({ entryPoints: [path.join(root, 'renderer/syntax-worker.mjs')], bundle: true, metafile: true,
+  outfile: path.join(root, 'dist/syntax-worker.js'), format:'iife', minify:true });
+const workbench = await build({ entryPoints: [path.join(root, 'renderer/workbench.jsx')], bundle: true, metafile: true,
+  outfile: path.join(root, 'dist/workbench.js'), format: 'iife', jsx: 'automatic', minify: true,
   define: { 'process.env.NODE_ENV': '"production"' } });
+// Bundled parsers are dev dependencies. Their notices must travel with the
+// worker, even when electron-builder excludes the original node_modules.
+const packages = new Set();
+for (const bundle of [syntax, workbench]) {
+  for (const file of Object.keys(bundle.metafile.inputs)) {
+    const match = path.resolve(file).split(path.sep).join('/').match(/^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//);
+    if (match) packages.add(match[1]);
+  }
+}
+const notices = [];
+for (const dir of [...packages].sort()) {
+  const pkg = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'));
+  const license = await readFile(path.join(dir, 'LICENSE'), 'utf8');
+  notices.push(pkg.name + ' ' + pkg.version + '\n\n' + license.trim());
+}
+await writeFile(path.join(root, 'dist/THIRD-PARTY.txt'), notices.join('\n\n----\n\n') + '\n');
 const html = await readFile(path.join(root, 'ui/index.html'), 'utf8');
 await writeFile(path.join(root, 'dist/index.html'), html.replace('<head>', `<head>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'">

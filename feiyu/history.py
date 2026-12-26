@@ -9,6 +9,7 @@
 """
 
 from dataclasses import dataclass
+from itertools import islice
 from typing import Callable, Iterator
 
 
@@ -86,10 +87,10 @@ def trim(messages, *, keep_last: int, limit: int, keep: int) -> int:
     只动最近 keep_last 条消息之前的：正在用的那几条不能碰
     报错通常在头尾，中间的堆栈没那么重要——跟 agent._clip_middle 一个道理
     """
-    edge = len(messages) - keep_last
+    edge = max(0, len(messages) - keep_last)
     done = 0
-    for slot in slots(messages):
-        if slot.pos >= edge or slot.text.startswith(MARK) or len(slot.text) <= limit:
+    for slot in slots(islice(messages, edge)):
+        if len(slot.text) <= limit or slot.text.startswith(MARK):
             continue
         cut = len(slot.text) - keep * 2
         slot.replace(

@@ -29,6 +29,7 @@ RULE_NAME = {
     "edit_file": "Update",
     "list_files": "List",
     "search": "Search",
+    "code_map": "Search",
     "web_fetch": "Fetch",
     "web_search": "WebSearch",
     "remember": "Remember",
@@ -38,7 +39,6 @@ RULE_NAME = {
     "job": "Job",
     "ask_user": "Ask",
     "git": "Git",
-    "symbol": "Symbol",
     "skill": "Skill",
     "image_generate": "Image",
 }
@@ -80,7 +80,6 @@ DEFAULT_ALLOW = [
     "Git(diff:*)",
     "Git(log:*)",
     # 只读，走语言服务器
-    "Symbol(*)",
     # 只是把一份本地的说明书读进来，而且项目那份在载入时已经经过用户同意
     "Skill(*)",
 ]

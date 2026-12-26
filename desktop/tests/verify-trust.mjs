@@ -30,7 +30,8 @@ let application;
 try {
   application = await electron.launch({
     ...(process.env.FEIYU_TEST_EXECUTABLE ? { executablePath: process.env.FEIYU_TEST_EXECUTABLE } : {}),
-    args: [...(process.env.FEIYU_TEST_EXECUTABLE ? [] : [desktop]), '-w', workspace], env,
+    args: [...(process.env.FEIYU_TEST_EXECUTABLE ? [] : [desktop]), '-w', workspace,
+      ...(process.env.BISCUIT_HEADLESS ? ['--ozone-platform=headless', '--disable-gpu'] : [])], env,
   });
   const page = await application.firstWindow();
   const errors = [];
@@ -39,7 +40,9 @@ try {
   const question = () => page.locator('.ask').filter({ hasText: '自动校验会在沙箱外执行' });
   await expect(question()).toContainText(command);
   await expect(question()).toContainText('AGENTS.md');
+  await expect(page.locator('#side-status')).toContainText('待确认');
   await question().getByRole('button', { name: '不启用', exact: true }).click();
+  await expect(question()).toHaveAttribute('data-state', 'answered');
   await expect(page.locator('#s-ver')).not.toHaveText('—');
   const trustPath = path.join(temporary, 'config', 'feiyu', 'trusted-verify.json');
   expect(await fs.stat(trustPath).then(() => true, () => false)).toBe(false);

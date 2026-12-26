@@ -1,6 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +12,6 @@ from feiyu import mentions, presentation_content as content, processwait
 from feiyu.tools import Toolbox
 
 
-ROOT = Path(__file__).resolve().parents[1]
 P = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
@@ -257,16 +255,16 @@ class PresentationContentTests(unittest.TestCase):
         assert not result.is_error and result.truncated
         assert '内容已截断' in result.content and len(result.content) < 30_000
 
-    def test_cli_signals_truncated_output_in_the_same_json_object(self):
+    def test_worker_signals_truncated_output_in_the_same_json_object(self):
         parts = package_parts()
         parts['deck/slides/slide10.xml'] = slide(shape(run('大' * 32_000)))
         write_deck(self.deck, parts)
-        command = [sys.executable, '-m', 'feiyu', '--presentation-content', str(self.deck)]
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, timeout=15, check=True)
+        command = [sys.executable, '-I', content.__file__, str(self.deck), '1', '']
+        result = subprocess.run(command, cwd=self.root, capture_output=True, timeout=15, check=True)
         self.assertEqual(result.stderr, b'')
         self.assertEqual(len(result.stdout.splitlines()), 1)
         payload = json.loads(result.stdout)
-        self.assertEqual(set(payload), {'text', 'truncated'})
+        self.assertEqual(set(payload), {'text', 'truncated', 'stamp', 'digest'})
         self.assertIs(payload['truncated'], True)
         self.assertIn('内容已截断', payload['text'])
 
@@ -303,14 +301,8 @@ class PresentationContentTests(unittest.TestCase):
         assert not Path(started.read_text()).exists()
 
 
-    def test_cli_writes_one_json_object_on_success_and_stderr_on_failure(self):
-        deck = self.deck
-        command = [sys.executable, '-m', 'feiyu', '--presentation-content', str(deck)]
-        env = dict(os.environ, PYTHONIOENCODING='ascii')
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, timeout=15, check=True)
-        assert not result.stderr and len(result.stdout.splitlines()) == 1
-        assert json.loads(result.stdout) == {'text': content.inspect_content(deck).text}
-        deck.write_bytes(b'not a zip file')
-        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, timeout=15)
-        assert result.returncode == 1 and not result.stdout
-        assert 'ZIP 包损坏' in result.stderr.decode('utf-8')
+    def test_read_file_reports_invalid_zip(self):
+        self.deck.write_bytes(b'not a zip file')
+        result = Toolbox(self.root).run('read_file', {'path': self.deck.name})
+        assert result.is_error and result.error_code == 'pptx_invalid'
+        assert 'ZIP 包损坏' in result.content

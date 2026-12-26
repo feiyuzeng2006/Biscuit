@@ -583,5 +583,4 @@ class TestForwardedSwitches(unittest.TestCase):
         names = set(re.findall(r'_assist\("(FEIYU_\w+)"\)', src))
         names |= set(re.findall(r'os\.environ\.get\("(FEIYU_\w+_HINT)"', src))
         names.add("FEIYU_ASSIST")
-        self.assertGreaterEqual(len(names), 6, names)
-        self.assertEqual(names - self.forwarded(), set())
+        self.assertEqual(names, self.forwarded())

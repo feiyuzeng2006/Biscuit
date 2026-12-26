@@ -149,16 +149,14 @@ try:
     assert agent.task_state.budget['attempts'] == 1
     if sys.platform == 'win32':
         from tests.fakes import call
-        from feiyu.providers import ToolCall
         agent.mode = 'auto'
-        agent.backend.script = [('', [call('bg', 'bash', command='echo forbidden', background=True),
-                                     ToolCall(id='lsp', name='symbol', input=dict(action='definition', path='x.py', name='x'))]),
+        agent.backend.script = [('', [call('bg', 'bash', command='echo forbidden', background=True)]),
                                 ('continued after refused tools', [])]
         with contextlib.redirect_stdout(io.StringIO()):
             agent.send('exercise unsupported tools')
         assert not agent._task_store.blocked
         results = [m['content'] for m in agent.backend.messages if m['role'] == 'tool']
-        assert len(results) == 2, results
+        assert len(results) == 1, results
         assert all('Windows' in str(r) for r in results), results
 finally:
     if agent._task_store:

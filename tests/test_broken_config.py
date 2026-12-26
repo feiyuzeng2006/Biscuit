@@ -16,11 +16,12 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from feiyu import enabled, keys, permissions, sandbox
 from feiyu import tools as tools_mod
 
-# 每一条都是合法 JSON，坏的是形状
+# 既有被截断的内容，也有形状不符合要求的合法 JSON。
 JUNK = ["{半截", "[]", "null", '"就一个字符串"', "123", "3.5", "true",
         "[[1,2],[3]]", ""]
 
@@ -38,33 +39,41 @@ class TestBrokenConfig(unittest.TestCase):
             self.addCleanup(setattr, mod, attr, before)
             setattr(mod, attr, str(self.dir / (attr.lower() + ".json")))
 
-    def sweep(self, path: str, probe):
+    def sweep(self, path: str, probe, expected):
         for junk in JUNK:
             Path(path).write_text(junk, encoding="utf-8")
             with self.subTest(内容=junk[:12]):
-                probe()          # 抛出来这条就红了，不用 assert
+                observed = probe()
+                self.assertIs(type(observed), type(expected))
+                self.assertEqual(observed, expected)
 
     def test_models_json(self):
-        self.sweep(keys.STORE, keys.load)
+        self.sweep(keys.STORE, keys.load, {})
 
     def test_state_json(self):
-        self.sweep(keys.STATE, lambda: (keys.last(), keys.helper(),
-                                        keys.theme(), keys.learned_limit("x")))
+        def read_state():
+            return keys.last(), keys.helper(), keys.theme(), keys.learned_limit("x")
+
+        self.sweep(keys.STATE, read_state, ("", "", "", 0))
 
     def test_permissions_json(self):
-        self.sweep(permissions.STORE, permissions.load)
+        self.sweep(permissions.STORE, permissions.load,
+                   {"allow": list(permissions.DEFAULT_ALLOW), "deny": []})
 
     def test_enabled_json(self):
-        self.sweep(enabled.STORE, lambda: enabled.on("tools", "bash"))
+        self.sweep(enabled.STORE, lambda: enabled.on("tools", "bash"), True)
 
     def test_sandbox_json(self):
         before = os.environ.pop("FEIYU_SANDBOX", None)
         if before is not None:
             self.addCleanup(os.environ.__setitem__, "FEIYU_SANDBOX", before)
-        self.sweep(sandbox.STORE, sandbox.level)
+        # 两种回退都要测，不能只覆盖运行测试的机器恰好支持的那一种。
+        for available, expected in ((True, sandbox.DEFAULT), (False, "off")):
+            with patch.object(sandbox, "available", return_value=available):
+                self.sweep(sandbox.STORE, sandbox.level, expected)
 
     def test_images_json(self):
-        self.sweep(tools_mod.IMAGE_CONFIG, tools_mod.image_config)
+        self.sweep(tools_mod.IMAGE_CONFIG, tools_mod.image_config, {"default": "", "models": {}})
 
 
 if __name__ == "__main__":

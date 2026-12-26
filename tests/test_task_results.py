@@ -33,7 +33,6 @@ class Results(unittest.TestCase):
         agent = Feiyu(self.root)
         agent.backend = FakeBackend([('completed partial unverifiable: claims only', [])])
         agent.name = 'fake'
-        self.addCleanup(agent.toolbox.lsp.close)
         self.addCleanup(lambda: agent._task_store.close() if agent._task_store else None)
         return agent
 
@@ -105,7 +104,8 @@ class Results(unittest.TestCase):
         self.assertEqual(resumed.task_state.result, 'unverifiable')
         self.assertEqual(resumed.task_state.result_details, a.task_state.result_details)
         self.assertIn('offline dependency unavailable', resumed.backend.system)
-        self.assertEqual(resumed.resumed['result'], 'unverifiable')
+        restored_view = Server(resumed, self.root, None, Protocol(io.StringIO())).status()['task']
+        self.assertEqual(restored_view['result'], 'unverifiable')
 
     def test_interrupt_wait_budget_and_deadline_do_not_infer_results(self):
         a = self.agent
@@ -212,10 +212,10 @@ class Results(unittest.TestCase):
         self.command('unverifiable', 'second task')
         server = Server(a, self.root, None, Protocol(io.StringIO()))
         server.run_command('/task ' + json.dumps(dict(action='select', task_id=first)))
-        self.assertEqual(server.status()['task']['task_id'], first)
-        self.assertEqual(a.resumed['task_id'], first)
-        self.assertEqual(a.resumed['result_details'], a.task_state.result_details)
-        self.assertEqual(a.resumed['result'], 'partial')
+        view = server.status()['task']
+        self.assertEqual(view['task_id'], first)
+        self.assertEqual(view['result_details'], a.task_state.result_details)
+        self.assertEqual(view['result'], 'partial')
 
     def test_select_rechecks_completed_evidence(self):
         a = self.agent
@@ -233,4 +233,3 @@ class Results(unittest.TestCase):
         self.assertEqual(server.status()['task']['result'], 'unfinished')
         self.assertEqual(a.task_state.result_details, {})
         self.assertEqual(a._task_store.load(first).result, 'unfinished')
-        self.assertEqual(a.resumed['result'], 'unfinished')

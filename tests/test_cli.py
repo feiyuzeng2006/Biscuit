@@ -19,37 +19,13 @@ def run(*args):
 
 
 class TestVersionSync(unittest.TestCase):
-    """桌面端那三处版本号要跟着 `feiyu/__init__.py` 走
-
-    单一真源是 `__version__`，`pyproject` 用 dynamic 读过来 —— 但**桌面端那三处
-    是手抄的**，只能靠人记得改。0.69.1 体检时发现它们已经漂了：
-    `Cargo.toml` 停在 0.68.2、`tauri.conf.json` 停在 0.67.2，而 Python 侧是 0.69.1。
-    漂了不报错，只是窗口状态栏上显示的版本号是错的。
-    """
-
-    def paths(self):
-        import pathlib
-        return pathlib.Path(__file__).resolve().parent.parent
-
-    def test_桌面端三处跟_python_侧一致(self):
-        import json as _json
-        import re as _re
+    def test_桌面端版本跟_python_侧一致(self):
+        from pathlib import Path
         from feiyu import __version__
-        root = self.paths()
-        toml = (root / "desktop" / "Cargo.toml").read_text(encoding="utf-8")
-        got = _re.search(r'^version = "([^"]+)"', toml, _re.M)
-        self.assertEqual(got and got.group(1), __version__, "desktop/Cargo.toml")
 
-        conf = _json.loads((root / "desktop" / "tauri.conf.json").read_text(encoding="utf-8"))
-        self.assertEqual(conf.get("version"), __version__, "desktop/tauri.conf.json")
-
-        lock = (root / "desktop" / "Cargo.lock").read_text(encoding="utf-8")
-        got = _re.search(r'name = "feiyu-desktop"\nversion = "([^"]+)"', lock)
-        self.assertEqual(got and got.group(1), __version__, "desktop/Cargo.lock")
-
-        # Electron 那份：electron-builder 拿它命名安装包（Feiyu-<版本>.AppImage）
+        root = Path(__file__).resolve().parent.parent
         for name in ("package.json", "package-lock.json"):
-            pkg = _json.loads((root / "desktop" / name).read_text(encoding="utf-8"))
+            pkg = json.loads((root / "desktop" / name).read_text(encoding="utf-8"))
             self.assertEqual(pkg.get("version"), __version__, "desktop/" + name)
             if name == "package-lock.json":
                 self.assertEqual(pkg["packages"][""]["version"], __version__, "npm root package")
@@ -329,26 +305,20 @@ class TestPipedInterrupt(unittest.TestCase):
     def piped(self, 怎么结束):
         """`怎么结束` 收一个任务名，返回 None 正常、抛 KeyboardInterrupt 打断、
         抛别的异常算出错"""
-        import types
         from feiyu import __main__ as M
         跑过 = []
 
         class 假Agent:
-            session_id = "x"
-
             def send(self, task):
                 跑过.append(task)
                 怎么结束(task)
                 return ""
 
-        老 = M.session
-        M.session = types.SimpleNamespace(save=lambda *a, **k: None)
-        self.addCleanup(lambda: setattr(M, "session", 老))
         老输入 = sys.stdin
         sys.stdin = io.StringIO("甲\n乙\n丙\n")
         self.addCleanup(lambda: setattr(sys, "stdin", 老输入))
         with contextlib.redirect_stdout(io.StringIO()):
-            code = M._piped(假Agent(), "/tmp")
+            code = M._piped(假Agent())
         return code, 跑过
 
     def test_打断之后不再跑剩下的(self):

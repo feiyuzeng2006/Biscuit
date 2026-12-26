@@ -15,7 +15,7 @@ npm start -- -w /path/to/workspace
 ```
 
 Node.js 22+, npm, Python 3.10+, and C/C++ build tools are required for source
-builds. `npm ci` rebuilds node-pty for Electron. No Rust or WebKitGTK is needed.
+builds. `npm ci` rebuilds node-pty for Electron.
 For development the backend resolver uses `FEIYU_BIN`, then the repository
 `.venv`, then `feiyu` on PATH. `-w`, `-m`, and `-r` retain their previous meaning.
 
@@ -72,9 +72,8 @@ Chat/settings renderer + React file/preview panel
   the existing Python approval flow; they do not use this terminal.
 - The production connection is local IPC/stdio, with no listening port. Remote
   gateways and Hermes Cloud-style connections are not implemented.
-- Existing chat/settings UI is retained rather than rewritten wholesale in
-  React. The old Tauri sources and browser fixtures remain for compatibility;
-  the default installer and packaging flow use Electron.
+- The chat and settings interface is implemented in desktop/ui. React hosts the
+  file panel and update controls. See [the desktop design](../DESIGN.md).
 - Packaged apps resolve only their bundled backend. A damaged installation
   reports an error instead of adopting a different executable on PATH.
 
@@ -95,7 +94,8 @@ FEIYU_TEST_EXECUTABLE="$PWD/release/linux-unpacked/feiyu-desktop" npm run test:d
 The desktop test uses temporary user/config/workspace directories and makes no
 model requests. It verifies backend startup, preview, renderer isolation, path
 boundaries, PTY output, workspace switching and settings. A screenshot is saved
-under `test-results/workbench.png`. Existing Python protocol tests are under
+under `test-results/workbench.png`. The `test-results/stargaze-*` images and
+layout JSON cover the welcome, approval, terminal and file views at both themes. Existing Python protocol tests are under
 `tests/test_serve.py` in the repository root.
 
 ## Appearance

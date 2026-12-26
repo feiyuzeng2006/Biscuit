@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from feiyu import files, mentions
@@ -73,6 +74,54 @@ class Find(Base):
 
 
 class Expand(Base):
+    def test_line_quotes_keep_original_numbers_and_omit_neighbors(self):
+        path = self.root / "有 空格.py"
+        path.write_bytes(b"private\r\n" * 1100 + b"selected\rnext\nprivate")
+        watcher = files.Watcher()
+        note, said = mentions.expand('看 @"有 空格.py":1101-1102 和 @feiyu/ui.py:2。', self.root, watcher)
+        self.assertIn("1101\tselected\n1102\tnext", note)
+        self.assertIn("2\tb", note)
+        self.assertNotIn("1\ta", note)
+        self.assertNotIn("private", note)
+        self.assertEqual(len(said), 2)
+        self.assertFalse(watcher.seen(path))
+
+    def test_range_boundary_dedup_and_deny(self):
+        note, said = mentions.expand('@feiyu/ui.py:1 @feiyu/ui.py:3 @feiyu/ui.py:1', self.root)
+        self.assertEqual(len(said), 2)
+        self.assertNotIn("2\tb", note)
+        for span in ("1-999", "0", "3-2", "1-20", "-5", "999999999", "2-"):
+            note, _ = mentions.expand("@feiyu/ui.py:" + span, self.root)
+            self.assertNotIn("1\ta", note)
+            self.assertNotIn("2\tb", note)
+        with patch("feiyu.permissions.load", return_value={"deny": ["Read(feiyu/ui.py)"]}):
+            note, _ = mentions.expand('@feiyu/ui.py:1', self.root)
+            self.assertNotIn("1\ta", note)
+            self.assertIn("禁止", note)
+        self.assertEqual(mentions.expand("@../outside.py:1", self.root), ("", []))
+
+    def test_range_stops_at_sentence_punctuation_and_never_expands_to_file(self):
+        (self.root / "有 空格.py").write_text("private\nkeep\nprivate", encoding="utf8")
+        for suffix in (":2，再看看", ":2-2。谢谢", ":2,please"):
+            note, _ = mentions.expand('@feiyu/ui.py' + suffix + ' @"有 空格.py"' + suffix, self.root)
+            self.assertIn("2\tb", note)
+            self.assertIn("2\tkeep", note)
+            self.assertNotIn("1\ta", note)
+            self.assertNotIn("private", note)
+        for suffix in (":2-，注意", ":2:5", ":2x", ":1-2-3"):
+            self.assertEqual(mentions.expand('@"有 空格.py"' + suffix, self.root), ("", []))
+            self.assertEqual(mentions.expand('@feiyu/ui.py' + suffix, self.root), ("", []))
+
+    def test_whole_file_and_lines_obey_the_same_read_rules(self):
+        (self.root / ".env").write_text("private", encoding="utf8")
+        with patch("feiyu.permissions.load", return_value={"deny": ["Read(feiyu/ui.py)"]}):
+            watcher = files.Watcher()
+            note, _ = mentions.expand("@feiyu/ui.py @feiyu/ui.py:1 @.env @.env:1", self.root, watcher)
+            self.assertEqual(note.count("读取规则禁止"), 4)
+            self.assertNotIn("1\ta", note)
+            self.assertNotIn("private", note)
+            self.assertFalse(watcher.seen(self.root / "feiyu/ui.py"))
+
     def test_nothing_to_do(self):
         self.assertEqual(mentions.expand("没有 at 符号", self.root), ("", []))
 

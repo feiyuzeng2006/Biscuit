@@ -1,5 +1,11 @@
 import sys
 
+from . import __version__
+
+if __name__ == "__main__" and sys.argv[1:] in (["--version"], ["-V"]):
+    print(f"feiyu {__version__}")
+    raise SystemExit(0)
+
 # Dispatch before importing agent/configuration/SDK business modules.
 if sys.platform == 'linux' and len(sys.argv) == 6 and sys.argv[1] == '--_sdk-supervisor':
     from .sdk_lifecycle import supervise
@@ -17,20 +23,16 @@ import argparse
 import contextlib
 import json
 import re
-import sys
 from pathlib import Path
 
 from . import hooks as hooks_mod
-from . import ide as ide_mod
 from . import mcp as mcp_mod
 from . import serve as serve_mod
 from . import skills as skills_mod
 from . import bots as bots_mod
-from . import credits, enabled, keys, memory, permissions, pricing, profiles, progress
-from . import dream
+from . import credits, enabled, keys, memory, permissions, pricing, profiles
 from . import sandbox as sandbox_mod
 from . import schema as schema_mod, session, trace, ui
-from . import __version__
 from .agent import (CONTEXT_FILES, MAX_ROUNDS, MODE_ORDER, MODES, STYLES, Feiyu,
                     find_score, parse_time)
 from .providers import OpenAICompatBackend
@@ -51,14 +53,6 @@ def main() -> int:
     # Desktop uses this exact flag. Configure before argparse diagnostics or any
     # agent setup; a positional prompt after -- must not change terminal I/O.
     argv = sys.argv[1:]
-    if len(argv) == 2 and argv[0] == '--presentation-reference':
-        from .presentation_reference import inspect_reference
-        print(json.dumps(inspect_reference(Path(argv[1])), ensure_ascii=True))
-        return 0
-    if len(argv) == 3 and argv[0] == '--presentation-review':
-        from .presentation_review import review
-        review(Path(argv[1]), Path(argv[2]))
-        return 0
     if '--serve' in argv[:argv.index('--') if '--' in argv else len(argv)]:
         configure_serve_stdio()
     parser = argparse.ArgumentParser(prog="feiyu", description="Feiyu 编程助手")
@@ -125,10 +119,6 @@ def main() -> int:
         help="跑完再开一个只看产出的模型给改动打分 ",
     )
     parser.add_argument(
-        "--presentation-content", metavar="PATH", type=Path,
-        help="检查 PPTX 并提取内容，输出一个 JSON 对象",
-    )
-    parser.add_argument(
         "--serve",
         action="store_true",
         help="挂在 stdio 上说 JSON，给桌面端用 别手动跑，跑 feiyu-desktop ",
@@ -144,19 +134,6 @@ def main() -> int:
         help="直接跑一个任务，跑完就退出 ",
     )
     args = parser.parse_args()
-    if args.presentation_content is not None:
-        from .presentation_content import PresentationError, inspect_content
-        try:
-            content = inspect_content(args.presentation_content)
-        except PresentationError as exc:
-            configure_serve_stdio()
-            print(str(exc), file=sys.stderr)
-            return 1
-        result = {"text": content.text}
-        if content.truncated:
-            result["truncated"] = True
-        print(json.dumps(result, ensure_ascii=True))
-        return 0
     if args.serve:
         configure_serve_stdio()  # Also covers argparse flag abbreviations.
 
@@ -214,24 +191,7 @@ def main() -> int:
     # 一次性任务也要能答应确认 装在早退分支后面的话 approve 一直是 None，
     # `feiyu "改一下 x"` 的每个写操作都会被当成"用户拒绝"（0.11.0 及以前就是这样）
     # 管道模式下 stdin 不是终端，ui.confirm 自己会返回 no——没人能回答
-    # 编辑器桥（见 feiyu/ide.py）：在 nvim / VS Code 里跑时，写文件和编辑的确认
-    # 变成编辑器原生的左右对照 diff，接受/拒绝在那边按。没有编辑器时 route 回 None，
-    # 底下那句终端确认照旧 —— 桥的任何毛病都不该影响 agent 本身。
-    # Link 而不是 connect()：编辑器不一定比 feiyu 先起来（先在这个终端里跑 feiyu、
-    # 回头才打开 nvim 是常事），中途还可能重启。只连一次的话那种顺序整场都没有 diff，
-    # 而且是静默的 —— 人不会知道自己在裸奔。它在每次要确认写操作时看一眼，节流重试。
-    def _bridge_changed(editor):
-        print(ui.notice(
-            "已连上 %s：写文件 / 编辑会在编辑器里开成 diff 等你决定" % editor
-            if editor else "编辑器断开了：写文件 / 编辑退回终端确认"), file=sys.stderr)
-
-    link = ide_mod.Link(str(workspace), on_change=_bridge_changed)
-
-    def _approve(name, args):
-        answer = link.route(name, args, agent.toolbox.root)
-        return answer if answer is not None else ui.confirm(ui.ask_text(name, args))
-
-    agent.approve = _approve
+    agent.approve = lambda name, args: ui.confirm(ui.ask_text(name, args))
     agent.approve_plan = lambda plan: ui.confirm("按这个方案动手吗？", simple=True) == "yes"
     # 同理装在这里：ask_choice 自己会认出非终端并返回空串，工具收到空串就让模型自己定
     agent.ask_user = ui.ask_choice
@@ -265,34 +225,25 @@ def main() -> int:
     commands = {c.name: c for c in skills_mod.load_commands(workspace)}
     ui.EXTRA_SLASH.clear()
     ui.EXTRA_SLASH.update({"/" + n: c.description for n, c in commands.items()})
-    # 带了上次的半截进度就说一声 不说的话下次开工它突然提起一件旧事，
-    # 用户不知道这话是哪来的
-    if progress.as_prompt(agent.resumed):
-        print(ui.notice("上次在这个目录的任务还没做完（%s），清单已经带给它了 "
-                        "/clear 可以清掉 " % agent.resumed.get("when", "上次")),
-              file=sys.stderr)
-
     if note:
         print(ui.notice(note), file=sys.stderr)
 
     # **会话装配要放在早退之前**，跟 0.12.0 那条 `main()` 三条路径的规矩一样。
     # 之前只有 TUI 那段做，于是一次性任务既不 --resume 也不存盘 ——
     # 而撞轮数上限时代码自己印的提示正是「feiyu --resume 接着做」，指向一个不存在的东西。
-    saved = session.load(workspace)
+    sid, saved = session.load_latest(workspace)
     resumed = bool(args.resume and saved and agent.restore(saved))
-    agent.session_id = session.latest_id(workspace) if resumed else session.new_id()
+    agent.session_id = sid if resumed else session.new_id()
 
     if args.prompt:
         task = " ".join(args.prompt)
         if spec is None:
             code = _run_turn(agent, task)
-            session.save(workspace, agent, agent.session_id)
             _print_review(agent, task, args.review)
             return _finish(agent, tracer, code)
         # schema 模式下 stdout 只能有 JSON，人看的东西整体挪到 stderr
         with contextlib.redirect_stdout(sys.stderr):
             code = _run_turn(agent, task)
-            session.save(workspace, agent, agent.session_id)
             _print_review(agent, task, args.review)
             value, problems = agent.finish_json(spec)
         # 这一轮本来就炸了的话，schema 不满足只是它的后果，报前者更有用
@@ -304,7 +255,7 @@ def main() -> int:
         sys.stdout.write("\n")
         return _finish(agent, tracer, 0)
     if not sys.stdin.isatty():
-        return _finish(agent, tracer, _piped(agent, workspace))
+        return _finish(agent, tracer, _piped(agent))
 
     ui.STYLE_NAMES[:] = list(STYLES)
     ui.MODE_NAMES[:] = list(MODES)
@@ -329,7 +280,7 @@ def main() -> int:
         print(ui.notice("先 cd 进具体项目再跑，或者 feiyu -w <目录>"))
         print()
     if not agent.ready:
-        print(ui.warn("还没有模型 用 /key add 添加一个（接口地址 + 密钥 + 模型 id）"))
+        print(ui.warn("尚未选择模型。用 /connect 连接订阅，/key add 添加 API，/model 选择已有模型。"))
         print()
     elif resumed:
         print(ui.notice("已接上上次的对话（%s）/clear 可以重新开始" % session.describe(saved)))
@@ -397,14 +348,13 @@ def main() -> int:
                 agent.reset()
                 session.drop(workspace, agent.session_id)
                 agent.session_id = session.new_id()
-                # 清空就是清空 留着半截进度的话下一轮它又从旧清单接着说
-                progress.clear(workspace)
-                agent.resumed = {}
                 print(ui.notice("对话历史已清空，存盘也删了"))
             elif cmd == "/model":
                 print(_model(agent, arg))
             elif cmd == "/key":
                 print(_key(agent, arg))
+            elif cmd == "/connect":
+                print(_connect(agent))
             elif cmd == "/mode":
                 print(_mode(agent, arg))
             elif cmd == "/compact":
@@ -427,8 +377,6 @@ def main() -> int:
                 print(_cost(agent, workspace))
             elif cmd == "/memory":
                 print(_memory(agent, arg))
-            elif cmd == "/dream":
-                print(_dream(agent, arg))
             elif cmd == "/hooks":
                 print(_hooks(agent))
             elif cmd == "/sandbox":
@@ -455,14 +403,11 @@ def main() -> int:
             print()
             continue
         if not agent.ready:
-            print(ui.error("还没有模型，先 /key add 添加，再 /model 选中"))
+            print(ui.error("先用 /model 选择模型，或用 /connect 连接订阅、/key add 添加 API。"))
             print()
             continue
         print()
         _run_turn(agent, text)
-        session.save(workspace, agent, agent.session_id)
-        if agent.ready and dream.config(workspace).get("enabled"):
-            dream.schedule(workspace, agent._helper_entry())
         print()
 
 
@@ -473,17 +418,19 @@ def _model(agent: Feiyu, arg: str) -> str:
             return ui.error(f"清单里没有 {arg}，/model 看有哪些，/key add 添加")
         if arg == agent.name:
             return ui.notice(f"已经在用 {arg} 了")
-        agent.use_model(arg)
+        if not agent.use_model(arg):
+            return ui.error("无法完整转换当前对话，已保留原模型。请新建会话后再试。")
         return ui.notice(f"已切到 {arg}（{agent.model}）对话历史保留")
     if not entries:
-        return ui.notice("清单是空的 用 /key add 添加第一个模型")
+        return ui.notice("清单是空的。用 /connect 连接订阅，或用 /key add 添加第一个模型。")
     rows = []
     pad = max(len(n) for n in entries) + 3
     for name, e in entries.items():
         tick = ui.paint("brown", " ●") if name == agent.name else "  "
         shown = name.ljust(pad - (ui.visible(name) - len(name)))
         label = ui.bold(shown) if name == agent.name else ui.paint("grey", shown)
-        note = e["model"] + ("" if e.get("price") else "   (未填价格)")
+        subscription = e.get("plan") or e.get("kind") == "chatgpt"
+        note = e["model"] + ("   (订阅)" if subscription else "" if e.get("price") else "   (未填价格)")
         rows.append("   " + tick + " " + label + ui.paint("grey", note))
     rows += ["", ui.notice("/model <名字> 切换 · /key add 添加 · /key rm <名字> 删除")]
     return "\n".join(rows)
@@ -636,6 +583,65 @@ def _context(agent: Feiyu) -> str:
         "", body])
 
 
+def _connect(agent: Feiyu) -> str:
+    """All credentials are entered outside the prompt history."""
+    from prompt_toolkit import prompt
+    from . import chatgpt, subscriptions
+
+    def select(label, items):
+        print(label)
+        for i, text in enumerate(items, 1):
+            print(f"  {i}  {text}")
+        choice = prompt("选择序号，回车取消   ").strip()
+        if not choice.isdecimal() or not 1 <= int(choice) <= len(items):
+            raise EOFError
+        return int(choice) - 1
+
+    try:
+        plans = list(subscriptions.PLANS)
+        choice = select("连接订阅", ["ChatGPT"] + [
+            f"{p['label']} ({p['region']})" for p in subscriptions.PLANS.values()])
+        if choice:
+            plan = plans[choice - 1]
+            entry = subscriptions.PLANS[plan]
+            print(entry["base_url"])
+            if entry.get("note"):
+                print(ui.warn(entry["note"]))
+            model = prompt("模型 ID   ", default=entry["examples"][0]).strip()
+            key = prompt("套餐密钥   ", is_password=True).strip()
+            name = subscriptions.save_plan(plan, model, key)
+        else:
+            rows = chatgpt.accounts()
+            n = select("ChatGPT 账户", ["添加账户"] + [
+                f"{r['label']} · {r['id'][:8]}" + ("（启用套餐）" if r.get("consent") else "") for r in rows])
+            ref = ""
+            login = True
+            if n:
+                row = rows[n - 1]
+                ref = row["id"]
+                if row["connected"]:
+                    action = select("管理账户", ["选择模型", "重新登录", "退出登录"])
+                    if action == 2:
+                        ok = chatgpt.sign_out(ref)
+                        return ui.notice("已退出登录" if ok else "已在本机退出，未确认远端撤销。")
+                    login = action == 1
+            if login:
+                print("请在系统浏览器中完成 ChatGPT 授权。")
+                ref = chatgpt.sign_in(ref)
+            models = chatgpt.catalog(ref)
+            chosen = select("使用 ChatGPT 套餐", [m["label"] for m in models])
+            name = subscriptions.save_chatgpt(ref, models[chosen])
+        if not agent.use_model(name):
+            return ui.error("配置已保存，当前模型未改变。请新建会话后再切换。")
+        return ui.notice("已切换到 " + name)
+    except (KeyboardInterrupt, EOFError):
+        return ui.notice("已取消")
+    except chatgpt.AccountError as exc:
+        return ui.error(str(exc))
+    except (OSError, RuntimeError, ValueError):
+        return ui.error("连接失败，请检查网络和本地配置目录。")
+
+
 def _key(agent: Feiyu, arg: str) -> str:
     action, _, rest = arg.partition(" ")
     rest = rest.strip()
@@ -645,6 +651,14 @@ def _key(agent: Feiyu, arg: str) -> str:
     if action == "rm":
         if not rest:
             return ui.error("用法：/key rm <名字>")
+        entry = entries.get(rest, {})
+        if entry.get("plan") or entry.get("kind") == "chatgpt":
+            from . import chatgpt, subscriptions
+            try:
+                subscriptions.remove_subscription(agent, rest)
+            except chatgpt.AccountError as exc:
+                return ui.error(str(exc))
+            return ui.notice(f"已删除 {rest}")
         if not keys.remove(rest):
             return ui.error(f"清单里没有 {rest}")
         if rest == agent.name:
@@ -660,7 +674,8 @@ def _key(agent: Feiyu, arg: str) -> str:
         rows.append(
             "      "
             + ui.paint("grey", "%s   %s   %s%s%s" % (
-                e["model"], e.get("base_url") or "(厂商默认地址)", keys.mask(e["key"]),
+                e["model"], e.get("base_url") or "(厂商默认地址)",
+                "ChatGPT 订阅" if e["kind"] == "chatgpt" else keys.mask(e["key"]),
                 "   看得了图" if e.get("vision") else "", _limit_note(name, e)))
         )
     rows += ["", ui.notice("/key add 添加 · /key rm <名字> 删除 · /model <名字> 切过去")]
@@ -686,6 +701,9 @@ def _key_add(agent: Feiyu) -> str:
         name = ask("名称（/model 里显示成这个）: ")
         if not name:
             return ui.notice("已取消")
+        existing = keys.load().get(name, {})
+        if existing.get("plan") or existing.get("kind") == "chatgpt":
+            return ui.error("此名称属于订阅配置。请用 /connect 管理，或改用其他名称。")
         base_url = ask("接口地址 base_url: ")
         model = ask("模型 id: ")
         secret = ask("API key: ", secret=True)
@@ -948,14 +966,12 @@ def _help() -> str:
 
 
 def _finish(agent: Feiyu, tracer, code: int) -> int:
-    # 清单没做完就把进度留下，下次进这个目录时它自己知道上次干到哪
-    # 放在三条路径共同的收尾里，一次覆盖全部；全做完时 save 自己会把旧的清掉
     try:
         agent._task_checkpoint()
     finally:
         pending_error = sys.exc_info()[1]
         cleanup_error = None
-        for cleanup in (agent.toolbox.lsp.close, agent.toolbox.mcp.close,
+        for cleanup in (agent.toolbox.mcp.close,
                         agent.toolbox.shell_reset, agent.toolbox.jobs.kill_all):
             try:
                 cleanup()
@@ -1113,59 +1129,6 @@ def _hooks(agent: Feiyu) -> str:
     return "\n".join(rows)
 
 
-def _dream(agent: Feiyu, arg: str) -> str:
-    root = agent.toolbox.root
-    action = arg.strip().lower()
-    try:
-        if action in ("auto on", "auto off"):
-            enabled = action.endswith("on")
-            dream.set_auto(root, enabled)
-            return ui.notice("后台 Dreaming 已%s。%s" % (
-                "开启" if enabled else "关闭",
-                "每轮完成后检查，每天最多回顾一次；调用旁活模型，建议需手动应用。" if enabled else ""))
-        if action == "run":
-            if not agent.ready:
-                return ui.error("还没有模型，先配置模型再整理记忆")
-            session.save(root, agent, agent.session_id)
-            proposal = dream.prepare(root, agent._side_backend().ask)
-            if not proposal["changes"]:
-                dream.discard(root)
-                return ui.notice("回顾完成，没有找到有可靠来源的记忆改动。")
-        elif action == "apply":
-            count = dream.apply(root)
-            agent._refresh_system()
-            return ui.notice("已应用 %d 条记忆改动。" % count)
-        elif action == "discard":
-            dream.discard(root)
-            return ui.notice("已丢弃 Dreaming 建议。")
-        elif action not in ("", "show"):
-            return ui.error("用法：/dream run、show、apply、discard、auto on、auto off")
-        proposal = dream.load(root)
-        if not proposal or not proposal.get("changes"):
-            status = dream.config(root)
-            error = " 上次后台整理失败（%s），可用 /dream run 重试查看原因。" % status["error"] if status.get("error") else ""
-            return ui.notice("没有待审阅建议。/dream run 会调用旁活模型回顾近期会话；"
-                             "后台整理%s，可用 /dream auto on 或 /dream auto off 切换。%s" %
-                             ("已开启" if status.get("enabled") else "已关闭", error))
-        rows = ["Dreaming 建议（尚未写入记忆）："]
-        labels = {"add": "新增", "replace": "修改", "remove": "删除"}
-        for i, change in enumerate(proposal["changes"], 1):
-            rows.append("\n%d. %s" % (i, labels.get(change["action"], change["action"])))
-            if change["old"]:
-                rows.append("原：" + change["old"])
-            if change["new"]:
-                rows.append("新：" + change["new"])
-            rows.append("来源 %s：%s" % (change["session"], change["quote"]))
-            if change["reason"]:
-                rows.append("理由：" + change["reason"])
-        rows.append("\n/dream apply 应用全部 · /dream discard 丢弃")
-        return "\n".join(rows)
-    except (ValueError, OSError, TypeError) as exc:
-        return ui.error("Dreaming 失败：%s" % exc)
-    except Exception as exc:
-        return ui.error("Dreaming 模型请求失败：%s" % exc)
-
-
 def _memory(agent: Feiyu, arg: str) -> str:
     root = agent.toolbox.root
     action, _, rest = arg.partition(" ")
@@ -1270,7 +1233,7 @@ def _hit_rate(hit: int, total: int) -> str:
     return ("%d%%" % round(100 * hit / total)) if total else "—"
 
 
-def _piped(agent: Feiyu, workspace) -> int:
+def _piped(agent: Feiyu) -> int:
     """stdin 不是终端时（管道、脚本）：一行一个任务，不画框 """
     worst = 0
     for line in sys.stdin:
@@ -1278,7 +1241,6 @@ def _piped(agent: Feiyu, workspace) -> int:
         if task and task != "/exit":
             code = _run_turn(agent, task)
             worst = max(worst, code)
-            session.save(workspace, agent, agent.session_id)
             # **被打断就整个停下，别接着跑下一条。**
             # 原来这里是一路跑到底的：`cat 活儿.txt | feiyu --mode auto` 中途
             # 按 ctrl-c，只打断了当前这一条，后面几条照样执行 —— 而 auto 模式下

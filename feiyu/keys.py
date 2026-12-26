@@ -9,7 +9,6 @@
 import json
 import os
 
-from . import files
 
 _DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "feiyu"
@@ -18,16 +17,12 @@ STORE = os.path.join(_DIR, "models.json")
 STATE = os.path.join(_DIR, "state.json")
 
 FIELDS = ("kind", "base_url", "model", "key", "price", "vision", "max_tokens", "limit",
-          "effort", "thinking")
+          "effort", "thinking", "plan", "account")
 
 
 def _write(path: str, data) -> None:
-    files.private_dir(_DIR)
-    # 先按 600 建好再写，别让密钥有一瞬间是 644
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.chmod(path, 0o600)
+    from .taskstate import atomic_json
+    atomic_json(path, data)
 
 
 def load() -> dict[str, dict]:
@@ -44,9 +39,12 @@ def load() -> dict[str, dict]:
         return {}
     out = {}
     for name, entry in raw.items():
-        if isinstance(entry, dict) and entry.get("key") and entry.get("model"):
+        if isinstance(entry, dict) and entry.get("model") and (
+                entry.get("account") if entry.get("kind") == "chatgpt" else entry.get("key")):
             row = {k: entry.get(k) for k in FIELDS}
             row["kind"] = row.get("kind") or "openai"
+            if row["kind"] == "chatgpt":
+                row.update(key="", base_url=None, price=None, plan=None)
             out[name] = row
     return out
 
@@ -56,10 +54,12 @@ def save(entries: dict[str, dict]) -> None:
 
 
 def add(name, *, base_url, model, key, kind="openai", price=None, vision=False,
-        max_tokens=None, limit=None, effort=None, thinking=None) -> None:
+        max_tokens=None, limit=None, effort=None, thinking=None, plan=None, account=None) -> None:
     entries = load()
     entries[name] = {
         "kind": kind,
+        "plan": plan,
+        "account": account,
         "base_url": base_url or None,
         "model": model,
         "key": key,
@@ -79,10 +79,12 @@ def remove(name: str) -> bool:
     entries = load()
     if name not in entries:
         return False
-    del entries[name]
+    removed = entries.pop(name)
     save(entries)
     if last() == name:
-        set_last("")
+        # Removing a plan is not consent to start billing the first API key
+        # on disk. Keep this choice across both desktop and CLI restarts.
+        _set_state(last="", choose_model=bool(removed.get("plan") or removed.get("kind") == "chatgpt"))
     if _state().get("helper") == name:
         set_helper("")
     forget_limit(name)
@@ -103,7 +105,7 @@ def _set_state(**fields) -> None:
     state.update(fields)
     try:
         _write(STATE, state)
-    except OSError:
+    except (OSError, RuntimeError):
         pass
 
 
@@ -112,7 +114,7 @@ def last() -> str:
 
 
 def set_last(name: str) -> None:
-    _set_state(last=name)
+    _set_state(last=name, choose_model=False)
 
 
 def helper() -> str:
@@ -154,9 +156,14 @@ def forget_limit(name: str) -> None:
 
 
 def pick_default() -> str:
-    """启动时用哪个：上次那个，没有就清单里第一个，都没有就空 """
+    """Use the selected model, or the first entry on initial setup."""
     entries = load()
-    chosen = last()
+    state = _state()
+    if state.get("choose_model"):
+        return ""
+    chosen = state.get("last")
+    if not isinstance(chosen, str):
+        chosen = ""
     if chosen in entries:
         return chosen
     return next(iter(entries), "")

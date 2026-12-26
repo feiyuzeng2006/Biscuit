@@ -166,6 +166,55 @@ class TestToolArgProgress(Base):
 
 
 class TestToolLoop(Base):
+    def test_mixed_tools_parallelize_only_between_writes(self):
+        import threading
+
+        root = Path(self.tmp.name)
+        source = root / "a.txt"
+        source.write_text("before", encoding="utf-8")
+        barriers = {name: threading.Barrier(2) for name in ("before", "after")}
+        outputs = []
+        traced = []
+        self.agent.trace.write = lambda event, **fields: traced.append((event, fields))
+
+        def run(name, args):
+            if name == "write_file":
+                self.assertEqual([o.id for o in outputs], ["r1", "r2"])
+                source.write_text(args["content"], encoding="utf-8")
+                return ToolResult("wrote", summary="wrote")
+            current = source.read_text(encoding="utf-8")
+            barriers[current].wait(timeout=3)
+            return ToolResult(current, summary=args["path"])
+
+        self.agent.toolbox.run = run
+        calls = [call("r1", "read_file", path="first"), call("r2", "read_file", path="second"),
+                 call("w", "write_file", path="a.txt", content="after"),
+                 call("r3", "read_file", path="third"), call("r4", "read_file", path="fourth")]
+        changed = quiet(self.agent._run_tools, calls, outputs)
+        self.assertEqual(changed, ("write_file", "a.txt"))
+        self.assertEqual([(o.id, o.content) for o in outputs],
+                         [("r1", "before"), ("r2", "before"), ("w", "wrote"),
+                          ("r3", "after"), ("r4", "after")])
+        self.assertEqual([fields["summary"] for event, fields in traced if event == "tool"],
+                         ["first", "second", "wrote", "third", "fourth"])
+
+    def test_mixed_batch_preserves_allow_all_and_last_successful_write(self):
+        gates = []
+        self.agent._gate = lambda c, allow: (gates.append((c.id, allow)) or
+                                              (True, c.id == "w1", "", ""))
+        self.agent.toolbox.run = lambda name, args: ToolResult(
+            "done", summary="done", is_error=args.get("path") == "failed.txt")
+        calls = [call("w1", "write_file", path="first.txt", content="one"),
+                 call("r1", "read_file", path="first.txt"),
+                 call("r2", "read_file", path="first.txt"),
+                 call("w2", "write_file", path="failed.txt", content="two")]
+        outputs = []
+        changed = quiet(self.agent._run_tools, calls, outputs)
+        self.assertEqual(changed, ("write_file", "first.txt"))
+        self.assertIn(("w2", True), gates)
+        self.assertEqual([o.id for o in outputs], ["w1", "r1", "r2", "w2"])
+        self.assertTrue(outputs[-1].is_error)
+
     def test_没有工具调用就结束(self):
         self.use([("答案是 42", [])])
         self.assertEqual(quiet(self.agent.send, "问题"), "答案是 42")
@@ -1202,7 +1251,7 @@ class TestHelperModel(Base):
 
     def test_子_agent_用_helper_那条配置(self):
         seen = {}
-        def fake_run(prompt, *, entry, workspace, trace=None, lsp=None, control=None, on_usage=None, event_emit=None):
+        def fake_run(prompt, *, entry, workspace, trace=None, control=None, on_usage=None, event_emit=None):
             seen["entry"] = entry
             return "结论", [], {"tokens": 1, "priced": False, "cost": 0}
         real_load, real_run = agent_mod.keys.load, agent_mod.subagent_mod.run
@@ -1474,31 +1523,6 @@ class TestMentions(Base):
         self.assertEqual(said, "随便说点什么")
 
 
-class TestOutlineSwitch(Base):
-    """A/B 的 outline 关闭档只摘 outline 这一档 —— 0.79.0 之前的总闸把整个 symbol
-    都拿掉了，连 0.36.0 就有的 definition / references 一起，比它自称关掉的多"""
-
-    def symbol(self):
-        return next(t for t in self.agent.tool_schemas() if t["name"] == "symbol")
-
-    def test_默认有_outline(self):
-        self.assertIn("outline", self.symbol()["input_schema"]["properties"]["action"]["enum"])
-
-    def test_关掉只剩另外两档(self):
-        for env in ({"FEIYU_OUTLINE": "off"}, {"FEIYU_ASSIST": "off"}):
-            with unittest.mock.patch.dict(os.environ, env):
-                got = self.symbol()
-            self.assertEqual(got["input_schema"]["properties"]["action"]["enum"],
-                             ["definition", "references"], env)
-
-    def test_别的工具一个字不动(self):
-        # 工具块在请求前缀里，多动一个字就是换了一道题
-        before = {t["name"]: t for t in self.agent.tool_schemas() if t["name"] != "symbol"}
-        with unittest.mock.patch.dict(os.environ, {"FEIYU_OUTLINE": "off"}):
-            after = {t["name"]: t for t in self.agent.tool_schemas() if t["name"] != "symbol"}
-        self.assertEqual(before, after)
-
-
 class TestReproduceFirst(Base):
     """动手改第一个文件之前，先跑一遍 `verify:` 看现在什么是坏的
 
@@ -1539,15 +1563,6 @@ class TestReproduceFirst(Base):
         with unittest.mock.patch.dict(os.environ, {"FEIYU_REPRODUCE": "off"}):
             quiet(self.agent.send, "修一下")
         self.assertEqual([e for _, e in calls if e == "PreWrite"], [])
-
-    def test_只关_outline_不关复现(self):
-        # 拆开的全部意义：翻一个只动一样
-        calls = self.fake_run(False, "FAIL: test_x")
-        self.use_verify([("", [call("c1", "write_file", path="a.py", content="x")]),
-                         ("好了", [])])
-        with unittest.mock.patch.dict(os.environ, {"FEIYU_OUTLINE": "off"}):
-            quiet(self.agent.send, "修一下")
-        self.assertTrue(any(e == "PreWrite" for _, e in calls))
 
     def test_零退出但没有持久证据不能声称当前通过(self):
         """旧 Outcome mock 没有日志；零退出事实仍须报告，不能升级为当前通过。"""
@@ -1771,55 +1786,3 @@ class TestOutsideGate(Base):
                                         lambda *a, **k: FakeBackend([])):
             self.assertTrue(quiet(fresh.restore, data))
         self.assertEqual(fresh.toolbox.outside, "网页 evil.example")
-
-
-class TestLessonsWired(Base):
-    """两条执行路径（串行 / 并行）都要看结果，提醒得真的进了模型看得见的那份结果"""
-
-    def failing(self, name="bash"):
-        def run(tool, args):
-            self.ran.append((tool, args))
-            if tool == name:
-                return ToolResult("退出码: 1\nModuleNotFoundError: No module named 'x'",
-                                  is_error=True)
-            return ToolResult("ok", summary="ok")
-        self.agent.toolbox.run = run
-
-    def test_串行那条路(self):
-        self.failing()
-        b = self.use([("", [call("c1", "bash", command="pytest")]),
-                      ("", [call("c2", "bash", command="pytest")]), ("好了", [])])
-        quiet(self.agent.send, "跑测试")
-        first, second = self.tool_results(b)
-        self.assertNotIn("两次", first)
-        self.assertIn("两次", second)
-
-    def test_并行那条路(self):
-        self.failing("read_file")
-        b = self.use([("", [call("c1", "read_file", path="a.py"),
-                            call("c2", "search", pattern="x")]),
-                      ("", [call("c3", "read_file", path="a.py"),
-                            call("c4", "search", pattern="y")]), ("好了", [])])
-        quiet(self.agent.send, "看看")
-        results = self.tool_results(b)
-        self.assertIn("两次", results[2])
-
-    def test_只读模式不引它去_remember(self):
-        self.agent.mode = "readonly"
-        self.failing("read_file")
-        seq = [("", [call("c%d" % i, "read_file", path="a.py")]) for i in range(2)]
-        self.use(seq + [("好了", [])])
-        quiet(self.agent.send, "看看")
-        self.tools_ok()     # 这回读成了 —— 换成 default 模式这里会提 remember
-        b = self.use([("", [call("c9", "read_file", path="a.py")]), ("好了", [])])
-        quiet(self.agent.send, "再看")
-        self.assertNotIn("remember", self.tool_results(b)[0])
-
-    def test_新对话从头算(self):
-        self.failing()
-        self.use([("", [call("c1", "bash", command="pytest")]), ("好了", [])])
-        quiet(self.agent.send, "跑")
-        self.agent.reset()
-        b = self.use([("", [call("c2", "bash", command="pytest")]), ("好了", [])])
-        quiet(self.agent.send, "再跑")
-        self.assertNotIn("两次", self.tool_results(b)[0])

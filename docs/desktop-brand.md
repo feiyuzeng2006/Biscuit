@@ -25,10 +25,9 @@ NSIS to discover the same existing installation. CI checks registry identity,
 display name, installation location, shortcut target/name and retained synthetic data.
 Full installed GUI and bundled shell tests still run afterwards.
 
-`get.sh` accepts old Feiyu and new Biscuit AppImages. API asset discovery is name
-agnostic; the rate-limit fallback probes Biscuit then Feiyu for the actual release
-tag. The 0.87.1 README describes the release being prepared; published 0.87.0
-asset names remain unchanged in that historical release. No historical release is edited.
+`get.sh` recognizes both Feiyu and Biscuit AppImage filenames listed in the
+official release checksum manifest. For current publication steps, see
+[Desktop installer mirrors](release-mirrors.md).
 
 Brand compatibility does not resolve the separate existing snapshot explicit-ACL
 privacy boundary observed by the independent Windows probe (exit20). No reviewed

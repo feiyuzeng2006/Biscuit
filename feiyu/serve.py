@@ -31,17 +31,16 @@ Python 侧一个新依赖都不加（项目硬性约定）。HTTP、WebSocket、
 import contextlib
 import json
 import queue
+from pathlib import Path
 import sys
 import threading
-import urllib.parse
 import _thread
 
 from . import agent as agent_mod
 from . import bots as bots_mod
-from . import dream, enabled, events, keys, memory, permissions, profiles as profiles_mod
+from . import enabled, events, keys, memory, permissions, profiles as profiles_mod
 from . import mentions as mentions_mod
 from . import providers
-from . import providers as providers_mod
 from . import session as session_mod
 from . import skills as skills_mod, tools as tools_mod, ui
 from . import __version__
@@ -50,11 +49,14 @@ from . import __version__
 REPLY_TIMEOUT = 600.0
 # 一条消息最多这么长 正常的一句话几百字，几十万字的只可能是坏掉的客户端
 MAX_TEXT = 200_000
+_EVENT_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
 
 
 def _origin(url: str):
+    from urllib.parse import urlsplit
+
     try:
-        parts = urllib.parse.urlsplit(url)
+        parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None:
             return None
         port = parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)
@@ -78,6 +80,7 @@ NO_TEXT_OPS = {"new", "cycle_mode"}
 # 1) 从补全菜单里剔掉它们（不该提供你不打算执行的东西）
 # 2) 用户硬打进来时给一句人话，而不是一句「未知命令」
 TERMINAL_ONLY = {
+    "/connect": "桌面窗口请打开「模型与订阅」。",
     # 0.63.0 起桌面端的设置面板里能加能改（它不监听端口），但**斜杠命令这条路照旧不给**：
     # `/key` 是交互式逐项问的，那套 prompt_toolkit 在这儿根本跑不起来
     "/key": "这条命令要在终端里逐项问你，没法在窗口里跑 "
@@ -93,14 +96,17 @@ class Protocol:
     def __init__(self, out):
         self._out = out
         self._lock = threading.Lock()          # 事件从工作线程也会来（并行工具）
+        self._closed = False
         self._waiting: dict[int, queue.Queue] = {}
         self._next_id = 0
 
     def send(self, kind: str, **payload) -> None:
         # 载荷里的 kind 会把事件名盖掉，前端就再也认不出这条是什么 —— 真踩过一次
         payload.pop("kind", None)
-        line = json.dumps({"kind": kind, **payload}, ensure_ascii=False)
+        line = _EVENT_ENCODER.encode({"kind": kind, **payload})
         with self._lock:
+            if self._closed:
+                return
             try:
                 self._out.write(line + "\n")
                 self._out.flush()
@@ -112,6 +118,8 @@ class Protocol:
     def request(self, kind: str, **payload):
         """发一条要回话的事件，阻塞等回复 超时或对面没了返回 None """
         with self._lock:
+            if self._closed:
+                return None
             self._next_id += 1
             rid = self._next_id
             box: queue.Queue = queue.Queue(maxsize=1)
@@ -141,6 +149,14 @@ class Protocol:
             with contextlib.suppress(queue.Full):
                 box.put_nowait(None)
 
+    def close(self) -> None:
+        # Serialize with the final write/flush. Late credit, model and navigation
+        # callbacks must never enter stdout while the interpreter is finalizing.
+        # The stream is owned by the caller, so leave it open.
+        with self._lock:
+            self._closed = True
+        self.fail_all()
+
 
 def _plain(text: str) -> str:
     """斜杠命令的返回是画好的 ANSI，发给浏览器之前剥干净 —— 前端自己决定怎么画 """
@@ -148,6 +164,9 @@ def _plain(text: str) -> str:
 
 
 class Server:
+    # Status-only adapters may not initialize a desktop connection.
+    trusted = False
+
     def __init__(self, agent, workspace, tracer, proto: Protocol, *, trusted: bool = False):
         self._level = None      # 见 _say：斜杠命令这一趟报过的最高等级
         # **只有桌面端是 trusted。** 它不监听任何端口，前后端走进程内通道，
@@ -156,13 +175,25 @@ class Server:
         self.trusted = trusted
         self.agent = agent
         self.workspace = workspace
+        self.needs_project = trusted and (Path(workspace).resolve() == Path.home().resolve()
+                                          or Path(workspace).parent == Path(workspace))
         self.trace = tracer
         self.proto = proto
         self._status_lock = threading.Lock()
+        self._map_lock = threading.Lock()
+        self._pending_maps = {}
+        self._mapping = False
         self.inbox: queue.Queue = queue.Queue()
         self.busy = False
         self.stopped = False
         self._reader_started = False
+        self.delivery = None
+        from .subscriptions import Connections
+        self.connections = Connections(self)
+        if trusted and hasattr(agent, "toolbox"):
+            from .activity import EditReview
+            self.reviews = EditReview(agent)
+            agent.toolbox.on_file_change = self.reviews.capture
         self.commands = {c.name: c for c in skills_mod.load_commands(workspace)}
 
     # ---- agent 要问人的三条回调 ----
@@ -178,7 +209,7 @@ class Server:
         answer = self.proto.request(
             "ask", type="approve", tool=name, label=ui.tool_label(name),
             target=ui.tool_target(name, args), args=args,
-            rule=permissions.suggest(name, args))
+            rule="" if args.get("manual_check") else permissions.suggest(name, args))
         # 没回话按拒绝，跟非交互场景一致 **先判类型**：对面回一个列表的话
         # dict.get 会抛 unhashable，而这行跑在一轮的中途，抛出去就把这轮带走了
         return self._ANSWERS.get(answer, "no") if isinstance(answer, str) else "no"
@@ -198,15 +229,29 @@ class Server:
 
     # ---- 状态 ----
 
+    def _accounts(self):
+        if self.trusted:
+            from . import chatgpt
+            try:
+                return {row["id"]: row for row in chatgpt.accounts()}
+            except chatgpt.AccountError:
+                pass
+        return {}
+
     def status(self) -> dict:
         agent = self.agent
         out = {"ready": agent.ready, "mode": agent.mode, "style": agent.style,
                "profile": agent.profile, "bot": agent.bot, "workspace": str(self.workspace),
                "version": __version__, "busy": self.busy}
+        if self.trusted:
+            out["needs_project"] = getattr(self, "needs_project", False)
         state = getattr(agent, 'task_state', None)
         if state is not None:
             out['task'] = dict(task_id=state.task_id, run_state=state.run_state,
                                result=state.result, result_details=state.result_details)
+            if self.trusted:
+                from .activity import snapshot
+                out["activity"] = snapshot(agent)
         if agent.ready:
             # **`agent.cost` 会是 None**（这条配置没填价格，`priced` 掉成 False）——
             # `round(None)` 抛 TypeError，而这个方法在每一处 push_status 上，
@@ -219,6 +264,14 @@ class Server:
                        cost=round(spent, 6) if spent is not None else None,
                        context=agent.context, context_limit=agent.context_limit)
             backend = getattr(agent, "backend", None)
+            if getattr(backend, "account", None):
+                out["subscription"] = "chatgpt"
+                if self.trusted:
+                    linked = self._accounts().get(backend.account, {})
+                    out["account_label"] = linked.get("label", "")
+                    out["account_connected"] = bool(linked.get("connected"))
+            elif getattr(backend, "plan", None):
+                out["subscription"] = backend.plan
             if hasattr(backend, "configured_thinking"):
                 current = (backend.effort, backend.thinking_on)
                 out["thinking"] = {"effort": backend.effort, "enabled": backend.thinking_on,
@@ -395,7 +448,7 @@ class Server:
         args = {
             "/mode": list(agent_mod.MODE_ORDER),
             "/style": list(agent_mod.STYLES),
-            "/effort": list(providers_mod.EFFORTS) + ["关"],
+            "/effort": list(providers.EFFORTS) + ["关"],
             "/model": models,
             "/helper": models + ["off"],
             "/profile": [p.name for p in profiles_mod.load()] + ["off"],
@@ -506,7 +559,9 @@ class Server:
         它听在回环上，同机任何进程都能连；桌面端不监听端口，所以放开的是它。）
         """
         rows = []
+        accounts = self._accounts()
         for name, one in keys.load().items():
+            linked = accounts.get(one.get("account"), {}) if one.get("kind") == "chatgpt" else {}
             rows.append({
                 "name": name, "kind": one.get("kind") or "openai",
                 "base_url": one.get("base_url") or "", "model": one.get("model") or "",
@@ -515,7 +570,10 @@ class Server:
                 "limit": one.get("limit") or "",
                 "price": self.price_row(one.get("price")),
                 # 只说有没有，绝不给内容
-                "has_key": bool(one.get("key")),
+                "has_key": bool(one.get("key") or linked.get("connected")),
+                "account_label": linked.get("label"),
+                "plan": one.get("plan"),
+                "account": one.get("account") if self.trusted else None,
                 "using": name == self.agent.name,
                 "helper": name == self.agent.helper,
             })
@@ -535,6 +593,9 @@ class Server:
             self.proto.send("note", level="error", text="名称和模型 id 都得填 ")
             return
         old = keys.load().get(name) or {}
+        if old.get("plan") or old.get("kind") == "chatgpt":
+            self.proto.send("note", level="error", text="订阅配置请在「模型与订阅」中管理。")
+            return
         kind = "anthropic" if row.get("kind", old.get("kind")) == "anthropic" else "openai"
         # **key 留空 = 不动原来那条**：服务端从来不把密钥发给前端，
         # 所以表单根本没法把它原样送回来 —— 改个价格不该要求重打一遍密钥
@@ -601,6 +662,9 @@ class Server:
         key = str(msg.get("key") or "").strip()
         if not key and msg.get("name"):
             old = keys.load().get(str(msg.get("name"))) or {}
+            if old.get("plan") or old.get("kind") == "chatgpt":
+                self.proto.send("model_list", ticket=ticket, ok=False, error="请在「模型与订阅」中选择模型。")
+                return
             if _can_reuse_key(old, kind, base):
                 key = old.get("key") or ""
             elif old.get("key"):
@@ -621,6 +685,10 @@ class Server:
     def key_drop(self, name: str) -> None:
         if not self.trusted:
             self.proto.send("note", level="error", text="这条路只在桌面端开着 ")
+            return
+        entry = keys.load().get(str(name or ""), {})
+        if entry.get("plan") or entry.get("kind") == "chatgpt":
+            self.proto.send("note", level="error", text="订阅配置请在「模型与订阅」中管理。")
             return
         if not keys.remove(str(name or "")):
             self.proto.send("note", level="error", text="清单里没有这一条 ")
@@ -794,9 +862,6 @@ class Server:
         elif head == "/memory":
             self._say(cli._memory(agent, rest))
             self.push_settings()
-        elif head == "/dream":
-            self._say(cli._dream(agent, rest))
-            self.push_settings()
         elif head == "/allow":
             self._say(cli._allow(rest))
             self.push_settings()
@@ -858,9 +923,6 @@ class Server:
             # 一轮跑完顺手去问一次余额（后台线程，不挡这里）——
             # 用户要的就是"每次用完能同步"
             self.agent.refresh_credits(then=self.push_status)
-            session_mod.save(self.workspace, self.agent, self.agent.session_id)
-            if self.agent.ready and dream.config(self.workspace).get("enabled"):
-                dream.schedule(self.workspace, self.agent._helper_entry())
             self.proto.send("turn_end")
             self.push_status()
             # 新对话的第一轮跑完才有标题，侧边栏得跟着变
@@ -879,8 +941,50 @@ class Server:
                 # 实测过：`{"op":"reply","id":"不是数字"}` 就足够（int() 抛 ValueError）。
                 continue
         self.stopped = True
+        self.connections.cancel.set()
         self.proto.fail_all()
         self.inbox.put(("stop", ""))
+
+    def _request_map(self, msg):
+        ticket = str(msg.get("ticket", ""))[:80]
+        if not self.trusted:
+            return self.proto.send("code_map", ticket=ticket, error="请从桌面应用查看代码关系。")
+        # A slow first scan must never block an interrupt or create one
+        # scanning thread per keystroke. Keep the latest query per surface.
+        from .diagnostics import shorten
+        lane = "find" if msg.get("lane") == "find" else "home"
+        with self._map_lock:
+            raw = str(msg.get("query") or "")
+            query = raw[:512] if lane == "home" else shorten(raw)
+            self._pending_maps[lane] = (ticket, query, str(msg.get("symbol") or "")[:100])
+            if self._mapping:
+                return
+            self._mapping = True
+        threading.Thread(target=self._map_worker, daemon=True).start()
+
+    def _map_worker(self):
+        while True:
+            with self._map_lock:
+                if self.stopped or not self._pending_maps:
+                    self._mapping = False
+                    return
+                lane, (ticket, query, symbol) = self._pending_maps.popitem()
+            try:
+                if not enabled.on("tools", "code_map"):
+                    result = dict(error="代码导航已关闭，可在工具设置中开启。")
+                elif permissions.verdict("code_map", {"query": query}) != "allow":
+                    result = dict(error="当前搜索权限不允许自动建立代码索引。")
+                else:
+                    result = self.agent.toolbox.code_map.search(query, 12, expand=lane == "home", focus=symbol)
+            except ValueError as exc:
+                result = dict(error=str(exc))
+            except Exception:
+                result = dict(error="无法读取此项目的源文件，请检查工作区后重试。")
+            with self._map_lock:
+                if self.stopped or lane in self._pending_maps:
+                    continue
+            self.proto.send("code_map", ticket=ticket, lane=lane,
+                            workspace=str(self.workspace), **result)
 
     def _dispatch_in(self, line: str) -> bool:
         """处理一条进来的消息 返回 False 表示对面要停了 """
@@ -948,12 +1052,28 @@ class Server:
             self.agent.refresh_credits(fresh=True, then=self.push_status)
         elif op == "models":
             self.push_models()
-        elif op == "presentation":
-            ticket = str(msg.get("ticket", ""))[:80]
-            if self.trusted and len(line) <= MAX_TEXT and not self.busy:
-                self.inbox.put(("presentation", line))
+        elif op == "subscription":
+            self.connections.handle(msg)
+        elif op == "code_map":
+            self._request_map(msg)
+        elif op in ("delivery", "delivery_cancel"):
+            if not self.trusted:
+                self.proto.send("delivery", ticket=str(msg.get("ticket") or "")[:80],
+                                error="交付验收仅限本机桌面使用。")
             else:
-                self.proto.send("presentation", ticket=ticket, error="工作台忙碌或请求不可用")
+                if self.delivery is None:
+                    from .delivery.desktop import Bridge
+                    self.delivery = Bridge()
+                self.delivery.enqueue(self, msg, line)
+        elif op in ("activity", "reverify"):
+            safe = {k: str(msg.get(k) or "")[:80] for k in ("ticket", "session_id", "task_id")}
+            if not self.trusted or self.busy:
+                if op == "activity":
+                    self.proto.send("activity", ticket=safe["ticket"], error="请在桌面端等待任务结束后查看。")
+                else:
+                    self.proto.send("note", level="warn", text="仅可在本地桌面任务结束后重新校验。")
+            else:
+                self.inbox.put((op, json.dumps(safe)))
         elif op == "model_list":
             # 要出网、可能十几秒 —— 不能堵着读线程（esc、停止都从这儿进来），另起一个
             threading.Thread(target=self.model_list, args=(msg,), daemon=True).start()
@@ -1040,6 +1160,17 @@ class Server:
                                         "name": who})
                     elif what == "drop":
                         self.bot_drop(who)
+                elif op == "subscription":
+                    self.connections.activate(json.loads(text))
+                elif op == "delivery":
+                    if self.trusted and self.delivery is not None:
+                        self.delivery.handle(self, text)
+                elif op == "activity":
+                    from .activity import inspect
+                    inspect(self, json.loads(text))
+                elif op == "reverify":
+                    from .activity import rerun
+                    rerun(self, json.loads(text))
                 elif op == "key":
                     self.key_write(json.loads(text))
                 elif op == "key_drop":
@@ -1052,18 +1183,6 @@ class Server:
                     row = json.loads(text)
                     self.toggle(str(row.get("kind") or ""), str(row.get("name") or ""),
                                 bool(row.get("on")))
-                elif op == "presentation":
-                    from .presentations import generate
-                    from .runcontrol import RunStopped
-                    request = json.loads(text)
-                    ticket = str(request.get("ticket", ""))[:80]
-                    try:
-                        result = generate(self.agent, request)
-                        self.proto.send("presentation", ticket=ticket, data=result)
-                    except RunStopped as exc:
-                        self.proto.send("presentation", ticket=ticket, error="生成已中止：" + exc.reason)
-                    except Exception as exc:
-                        self.proto.send("presentation", ticket=ticket, error=str(exc))
                 elif op == "command" or text.startswith("/"):
                     self.run_command(text if text.startswith("/") else "/" + text)
                 else:
@@ -1109,7 +1228,7 @@ def serve(agent, workspace, tracer, resume: bool = False, *, trusted: bool = Fal
 
     sink = lambda kind, payload: proto.send(kind, **payload)
     # 人看的那些 ANSI 全挪到 stderr，stdout 只剩协议 —— 跟 --json-schema 同一个做法
-    with events.frontend(agent, sink), contextlib.redirect_stdout(sys.stderr):
+    with events.frontend(agent, sink), contextlib.redirect_stdout(sys.stderr), contextlib.closing(proto):
         # Startup trust requests also need the reader to receive their replies.
         server.start_reader()
         # 启动时这三句是**环境说明**，不是对话。单独一种事件，让前端摆在别处 ——
@@ -1125,9 +1244,9 @@ def serve(agent, workspace, tracer, resume: bool = False, *, trusted: bool = Fal
                 bad = any(w in text for w in ("未启用", "失败", "没起来", "出错"))
                 proto.send("boot", what=kind, level="warn" if bad else "notice",
                            text=text)
-        saved = session_mod.load(workspace) if resume else None
+        sid, saved = session_mod.load_latest(workspace) if resume else (None, None)
         if saved and agent.restore(saved):
-            agent.session_id = session_mod.latest_id(workspace)
+            agent.session_id = sid
             proto.send("resumed", about=session_mod.describe(saved),
                        history=history_view(agent))
         else:
@@ -1152,8 +1271,9 @@ def history_view(agent) -> list[dict]:
         if role == "system" or role == "tool":
             continue
         if isinstance(content, str):
-            if role in ("user", "assistant") and content.strip():
-                out.append({"role": role, "text": content.strip()})
+            text = content.strip()
+            if role in ("user", "assistant") and text:
+                out.append({"role": role, "text": text})
             continue
         for block in content or []:
             # user 消息里的 tool_result 块要跳过，它不是人说的话

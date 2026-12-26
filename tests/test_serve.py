@@ -1,7 +1,6 @@
 """网页端那半边的 Python 侧：事件 sink 和 stdio 协议
 
-**这里测的是协议，不是画面。** 画面归 `web/dev/shoot.mjs`（headless Chrome）管，
-真链路归 `web/dev/live.mjs` 管。这份只保证：ui 报的事件形状是对的、
+桌面渲染与 Electron 链路由 desktop/tests/smoke.mjs 验证。这里验证事件形状、
 一条要回话的请求会阻塞并能被回话唤醒、对面断了不会把 agent 挂死。
 """
 
@@ -54,8 +53,16 @@ class TestEvents(Base):
         self.assertEqual(self.sink.seen, [])
 
     def test_sink_自己抛异常不能把_agent_带崩(self):
-        events.install(lambda *a: 1 / 0)
-        ui.notice("炸一个")            # 咽掉，理由同 trace.write
+        attempted = []
+
+        def failing(*args):
+            attempted.append(args)
+            raise RuntimeError("sink failed")
+
+        events.install(failing)
+        rendered = ui.notice("炸一个")
+        self.assertEqual(attempted, [("note", {"level": "notice", "text": "炸一个"})])
+        self.assertIn("炸一个", rendered)
 
     def test_paused_期间不报(self):
         with events.paused():
@@ -146,7 +153,17 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(done, ["yes"])
 
     def test_回话的_id_对不上就不该唤醒(self):
-        self.proto.reply(999, "yes")               # 不该抛
+        self.proto.reply(999, "yes")
+        self.assertEqual(self.proto._waiting, {})
+
+        waiting = queue.Queue(maxsize=1)
+        self.proto._waiting[1] = waiting
+        self.proto.reply(999, "yes")
+        self.assertTrue(waiting.empty())
+        self.assertNotIn(999, self.proto._waiting)
+        self.proto.reply(1, "ok")
+        self.assertFalse(waiting.empty())
+        self.assertEqual(waiting.get_nowait(), "ok")
 
     def test_对面断了要把等着的都放掉(self):
         """不放的话 agent 会卡到 REPLY_TIMEOUT，网页早关了 """
@@ -163,7 +180,34 @@ class TestProtocol(unittest.TestCase):
 
     def test_写不出去不能抛(self):
         self.out.close()
-        self.proto.send("note", text="对面没了")    # 不该抛
+        waiting = queue.Queue(maxsize=1)
+        self.proto._waiting[1] = waiting
+        self.proto.send("note", text="对面没了")
+        self.proto.reply(1, "done")
+        self.assertFalse(waiting.empty())
+        self.assertEqual(waiting.get_nowait(), "done")
+        self.assertTrue(self.out.closed)
+
+    def test_serve_retires_late_desktop_callbacks_before_stdout_shutdown(self):
+        """Even a callback already bound to the old protocol must stop writing on exit."""
+        from unittest.mock import patch
+        agent = types.SimpleNamespace(load_hooks=lambda: None, load_verify=lambda: None,
+                                      load_mcp=lambda: None, load_skills=lambda: None)
+        with (patch.object(serve, "Server") as factory, patch("sys.stdout", self.out),
+              patch("feiyu.runtime.configure_serve_stdio")):
+            def complete():
+                factory.call_args.args[3].send("status")
+                return 0
+            factory.return_value.run.side_effect = complete
+            self.assertEqual(serve.serve(agent, ".", None, trusted=True), 0)
+            protocol = factory.call_args.args[3]
+        protocol.send("status", late=True)
+        protocol.send("delivery", ticket="old-window")
+        self.assertEqual(self.lines(), [{"kind": "status"}])
+        self.assertFalse(self.out.closed)
+        with patch.object(serve, "REPLY_TIMEOUT", .1):
+            self.assertIsNone(protocol.request("ask"))
+        self.assertEqual(self.lines(), [{"kind": "status"}])
 
 
 class TestReaderHardening(unittest.TestCase):
@@ -742,7 +786,7 @@ class TestSettingsCommands(unittest.TestCase):
     ARGS = {
         "/mode ": "auto", "/style ": "concise", "/model ": "某模型",
         "/helper ": "off", "/sandbox ": "off", "/verify ": "off",
-        "/allow ": "Bash(ls:*)", "/memory forget ": "1", "/dream ": "show",
+        "/allow ": "Bash(ls:*)", "/memory forget ": "1",
     }
 
     def commands(self):
@@ -775,6 +819,12 @@ class TestSettingsCommands(unittest.TestCase):
 
         box = Box()
         for prefix in self.commands():
+            if prefix == "/dream ":
+                # The desktop shelf is held for the UI pass. Check that its old route is gone.
+                said.clear()
+                box._dispatch(cli, prefix.strip(), "show")
+                self.assertEqual(said, ["未知命令 /dream"])
+                continue
             self.assertIn(prefix, self.ARGS,
                           "app.js 里多了一条没登记的命令 %r，补进 ARGS 再跑" % prefix)
             said.clear()

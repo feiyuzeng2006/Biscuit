@@ -1,29 +1,23 @@
 import codecs
-import copy
-import difflib
-import ipaddress
 import json
 import os
 import shutil as _shutil
-import zipfile
-import xml.etree.ElementTree as ET
-import socket
 import time
 import re
 import shlex
 import subprocess
 import threading
 import tempfile
-import urllib.error
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
+from functools import lru_cache
+from itertools import islice
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import (enabled, files, images, jobs as jobs_mod, lsp, mcp, memory, net, permissions, sandbox,
+from . import (diagnostics, enabled, files, images, jobs as jobs_mod, memory, permissions, sandbox,
                skills as skills_mod, todo)
-from .presentation_content import PresentationError, inspect_content
 
 
 # read_file 不给 limit 时最多读这么多行 原来是"整份读进来"，
@@ -35,12 +29,6 @@ UNDO_MAX = 30             # /undo 最多退这么多步 存的是整份文件，
 # 而那正是 search 想省掉的事
 SEARCH_MAX_CONTEXT = 10
 
-
-# symbol 说明里讲 outline 的两段 单独拎出来是因为 A/B 的 outline 关闭档要把它们原样摘掉
-# （`without_outline`），改这两句不用管那边，改别的句子别把它们拆开
-_OUTLINE_DESC = ("outline 列出一个文件里有哪些类和函数（带行号），**几百行以上的文件先用它定位、"
-                 "再用 read_file 的 offset / limit 只读那一段**，比整份读进来省一个数量级 ")
-_OUTLINE_ARGS = "；outline 只要 path"
 
 TOOL_SCHEMAS = [
     {
@@ -115,6 +103,7 @@ TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "相对工作区根目录的文件路径 "},
+                "outline": {"type": "boolean", "description": "只列代码符号及行范围，不读取正文（可选）"},
                 "offset": {"type": "integer", "description": "从第几行开始读，PPTX 用页码，均从 1 起始（可选） "},
                 "limit": {"type": "integer",
                           "description": "最多读多少行（默认 %d 行），PPTX 则限制页数（默认从 offset 读到末页） " % READ_CAP},
@@ -347,9 +336,10 @@ TOOL_SCHEMAS = [
     {
         "name": "git",
         "description": (
-            "版本库的四个常用操作，输出比 bash 里跑 git 更紧凑、也不用确认（commit 除外） "
+            "版本库常用操作，输出比 bash 里跑 git 更紧凑、也不用确认（commit 除外） "
             "status 看工作区状态；diff 看改动（默认未暂存的，staged 看已暂存的，"
-            "paths 只看某几个文件）；log 看最近的提交；"
+            "paths 只看某几个文件）；log 看最近提交；show 看指定版本；"
+            "blame 看单个文件的逐行归属；branch 列出本地分支；"
             "commit 提交：paths 给了就只提交这几个，不给就提交所有已跟踪文件的改动"
             "（新文件不会自动带上，要提交新文件就写进 paths） "
             "push / reset / checkout / rebase 这类不在这里，需要的话走 bash "
@@ -359,44 +349,19 @@ TOOL_SCHEMAS = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["status", "diff", "log", "commit"],
+                    "enum": ["status", "diff", "log", "show", "blame", "branch", "commit"],
                 },
                 "paths": {
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "只看 / 只提交这几个路径（可选） ",
                 },
+                "revision": {"type": "string", "description": "show / blame 的提交、分支或标签（默认 HEAD）"},
                 "staged": {"type": "boolean", "description": "diff 时看已暂存的改动 "},
                 "n": {"type": "integer", "description": "log 显示几条（默认 %d） " % 15},
                 "message": {"type": "string", "description": "commit 时的提交信息 "},
             },
             "required": ["action"],
-        },
-    },
-    {
-        "name": "symbol",
-        "description": (
-            "按语义看代码结构 走语言服务器（pyright / clangd / rust-analyzer 等，装了才能用）"
-            + _OUTLINE_DESC +
-            "definition 看一个符号定义在哪，references 看哪些地方用到了它，比 search 准："
-            "同名的变量、注释、字符串不会混进来 跨文件改名、看某个函数被谁调用优先用它 "
-            "definition / references 要给 name（最好带上行号）" + _OUTLINE_ARGS + " "
-            "没装对应的服务器时会明说，那就退回 search "
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string",
-                           "enum": ["outline", "definition", "references"]},
-                "path": {"type": "string", "description": "哪个文件（相对工作区） "},
-                "name": {"type": "string",
-                         "description": "符号名 definition / references 要，outline 不要 "},
-                "line": {"type": "integer", "description": "它出现在第几行（1 起始，可选，给了更准） "},
-            },
-            # name **不进必填**：outline 不需要它，而 _REQUIRED 是从这里算的，
-            # 留着的话 outline 会被"缺少参数 name"直接挡回去（真挡过一次）。
-            # definition / references 缺 name 由 _tool_symbol 自己报。
-            "required": ["action", "path"],
         },
     },
     {
@@ -435,6 +400,22 @@ TOOL_SCHEMAS = [
                                         "读正文时会告诉你有哪些，要哪份就把文件名填这儿 "},
             },
             "required": ["name"],
+        },
+    },
+    {
+        "name": "code_map",
+        "description": (
+            "在本地按符号、路径或关键词定位代码，返回候选文件与行号、静态导入它的文件、依赖和相关测试。"
+            "也可以传入报错堆栈或问题描述，优先定位项目中的报错行。省略 query 可查看项目入口。"
+            "静态导入不等于运行时调用，请读源码核实。"
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "maxLength": diagnostics.MAX_QUERY},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            "additionalProperties": False,
         },
     },
     {
@@ -498,6 +479,7 @@ def _glob_segment(seg: str) -> str:
     return "".join(out)
 
 
+@lru_cache(maxsize=128)
 def glob_re(pattern: str) -> "re.Pattern":
     """一条 glob → 一个匹配整条相对路径的正则 编一次，别每个文件编一遍 """
     parts = [p for p in pattern.rstrip("/").split("/") if p] or [""]
@@ -522,29 +504,7 @@ GIT_DIFF_CAP = 12_000
 # 写完立刻查一遍语法，**这一刻就知道**。不查的话要等模型自己去跑测试才发现，
 # 而那至少是一整轮往返（本仓库中位 4.1 秒加整段历史重发）。
 #
-# 查到哪为止是量出来的：语法错要查（零成本、一定是它的锅），
-# 整文件的语言服务器诊断不要（A/B 负收益，理由在 `_diagnose` 的 docstring 里）。
-
-# 评测用的 A/B 开关：0.68.0 加的三样"帮忙的东西"，**一样一个**（0.79.0 拆开的）
-#
-#   FEIYU_SYNTAX_CHECK=off   写盘前查语法
-#   FEIYU_REPRODUCE=off      动手前先复现
-#   FEIYU_OUTLINE=off        symbol 的 outline（只摘这一档，definition / references 照旧）
-#
-# `FEIYU_ASSIST=off` 照旧是总闸，三样一起关
-#
-# **为什么要有这些开关**：要证明它们有用，就得拿同一批题跑两遍对比。而"改动之前"
-# 那份代码在工作区里已经不存在了，靠 git 分也分不干净（同一批改动里还混着
-# 0.67.2 的修复）。同一个二进制跑两遍、只翻开关，才是能说清的对照。
-#
-# **为什么要拆**：三样捆在一个开关上，量出来好也好坏也好，都说不清是谁的 ——
-# 语法检查几乎肯定是正的，「动手前先复现」是最像会加轮数的那个，捆着量会互相抵掉
-#
-# **总闸以前多摘了一样**：它把整个 symbol 工具拿掉了，连 0.36.0 就有的
-# definition / references 也一起没了，比它自称关掉的「0.68.0 那几样」多 现在总闸
-# = 三个分开关都关，只摘 outline 拿 FEIYU_ASSIST=off 跟 0.79.0 之前的存档比时记着这条
-#
-# 平时不要用它们。它们只在 `evals/` 里出现，**每加一个都要进 tbench 适配器的转发名单**
+# 评测可单独关闭语法检查或复现，FEIYU_ASSIST=off 同时关闭两项。
 def _assist(name: str) -> bool:
     off = ("off", "0", "no")
     if os.environ.get("FEIYU_ASSIST", "").strip().lower() in off:
@@ -558,10 +518,6 @@ def syntax_check_on() -> bool:
 
 def reproduce_on() -> bool:
     return _assist("FEIYU_REPRODUCE")
-
-
-def outline_on() -> bool:
-    return _assist("FEIYU_OUTLINE")
 
 
 def trust_outside() -> bool:
@@ -603,18 +559,6 @@ def pinned(command: str) -> str:
     heads = sorted({h.split(" ")[0] for h in OFFLINE_SAFE})
     return "( PATH=%s; unset -f %s 2>/dev/null; %s\n)" % (
         _SYSTEM_PATH, " ".join(heads), command)
-
-
-def without_outline(schema: dict) -> dict:
-    """outline 关掉那一档的 symbol：enum 里去掉它，**说明里也不许再提** ——
-    提了它照样会去调，撞一句"没有这一档"白花一轮，那一档量到的就不只是"没有 outline"了"""
-    out = copy.deepcopy(schema)
-    out["description"] = (out["description"].replace(_OUTLINE_DESC, "")
-                          .replace(_OUTLINE_ARGS, ""))
-    props = out["input_schema"]["properties"]
-    props["action"]["enum"] = [a for a in props["action"]["enum"] if a != "outline"]
-    props["name"]["description"] = "符号名 "
-    return out
 
 
 # 整写一个已存在的文件、而内容跟原文大面积重合时，在结果里说一句改用 edit_file。
@@ -856,6 +800,8 @@ def _texts(node, want: str) -> list[str]:
 
 
 def _from_docx(zf) -> str:
+    from xml.etree import ElementTree as ET
+
     root = ET.fromstring(zf.read("word/document.xml"))
     lines = []
     for node in root.iter():
@@ -866,6 +812,8 @@ def _from_docx(zf) -> str:
 
 
 def _from_xlsx(zf) -> str:
+    from xml.etree import ElementTree as ET
+
     shared = []
     if "xl/sharedStrings.xml" in zf.namelist():
         root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
@@ -893,6 +841,8 @@ def _from_xlsx(zf) -> str:
 
 
 def _from_opendocument(zf) -> str:
+    from xml.etree import ElementTree as ET
+
     root = ET.fromstring(zf.read("content.xml"))
     return "\n".join(
         "".join(n.itertext()).strip()
@@ -902,6 +852,8 @@ def _from_opendocument(zf) -> str:
 
 def _from_ods(zf) -> str:
     """表格按行输出，不能像文档那样一个单元格一行 """
+    from xml.etree import ElementTree as ET
+
     root = ET.fromstring(zf.read("content.xml"))
     out = []
     for i, table in enumerate((n for n in root.iter() if _tag(n) == "table"), 1):
@@ -935,6 +887,8 @@ def read_document(target: Path, *, watcher=None) -> str | None:
     """能认的二进制格式抽成文本，认不出返回 None """
     suffix = target.suffix.lower()
     if suffix == ".pptx":
+        from .presentation_content import inspect_content
+
         return inspect_content(target, watcher=watcher).text
     if suffix == ".pdf":
         if not _shutil.which("pdftotext"):
@@ -948,10 +902,13 @@ def read_document(target: Path, *, watcher=None) -> str | None:
     reader = _ZIP_READERS.get(suffix)
     if reader is None:
         return None
+    import zipfile
+    from xml.etree.ElementTree import ParseError
+
     try:
         with zipfile.ZipFile(target) as zf:
             return reader(zf)
-    except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError):
+    except (zipfile.BadZipFile, KeyError, ParseError, OSError):
         return None
 
 
@@ -972,16 +929,10 @@ def _looks_binary(raw: bytes) -> bool:
     return False
 
 
-def _local_ok() -> bool:
-    return net.local_allowed()
-
-
-def _internal_ip(ip) -> bool:
-    return net.internal_ip(ip)
-
-
 def _blocked_host(host: str) -> str:
-    return net.blocked_host(host)
+    from .net import blocked_host
+
+    return blocked_host(host)
 
 
 def _blocked_fetch(url: str):
@@ -1062,20 +1013,25 @@ def _is_search_url(url: str) -> bool:
     return any(key in query for key in _SEARCH_ENGINE_KEYS)
 
 
-class _NoLocalRedirect(urllib.request.HTTPRedirectHandler):
-    """跳转也要查 否则公网地址 302 到 127.0.0.1 就绕过去了 """
+@lru_cache(maxsize=2)
+def _web_opener(*, service=False):
+    import urllib.request
+    from . import net
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        bad = _blocked_host(urllib.parse.urlparse(newurl).hostname or "")
-        if bad:
-            raise urllib.error.URLError("跳转被拦：" + bad)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    class _NoLocalRedirect(urllib.request.HTTPRedirectHandler):
+        """跳转也要查 否则公网地址 302 到 127.0.0.1 就绕过去了 """
 
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            bad = _blocked_host(urllib.parse.urlparse(newurl).hostname or "")
+            if bad:
+                raise urllib.error.URLError("跳转被拦：" + bad)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-_opener = net.opener(_NoLocalRedirect)
-# Configured API endpoints may be self-hosted and retain system proxy support.
-# Its URL is separate from the untrusted page URL sent in the request body.
-_service_opener = urllib.request.build_opener(_NoLocalRedirect)
+    # Configured provider endpoints may use the system proxy. Arbitrary fetches
+    # pin the resolved public address for the connection.
+    if service:
+        return urllib.request.build_opener(_NoLocalRedirect)
+    return net.opener(_NoLocalRedirect)
 
 
 class _Markdown(HTMLParser):
@@ -1229,9 +1185,11 @@ def _peek(lines: list[str], keep: int = 3) -> list[tuple[str, str]]:
 
 
 def _diff(old_text: str, new_text: str, keep: int = 6) -> list[tuple[str, str]]:
+    from difflib import SequenceMatcher
+
     old, new = old_text.splitlines(), new_text.splitlines()
     rows: list[tuple[str, str]] = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new).get_opcodes():
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, old, new).get_opcodes():
         if tag == "equal":
             continue
         rows += [("-", f"{k + 1:>4}  - {old[k]}") for k in range(i1, i2)]
@@ -1346,7 +1304,9 @@ def _missing_note(target, shown: str) -> "ToolResult | None":
     except OSError:
         siblings = []
     if siblings:
-        near = difflib.get_close_matches(target.name, siblings, n=3, cutoff=0.5)
+        from difflib import get_close_matches
+
+        near = get_close_matches(target.name, siblings, n=3, cutoff=0.5)
     tail = ("；同一个目录里最像的是：" + "、".join(near)) if near else ""
     if not siblings and not target.parent.exists():
         tail = "；上一级目录 %s 也不存在" % target.parent.name
@@ -1361,6 +1321,8 @@ def _nearest(text: str, old: str) -> str:
 
     没有这个的话模型只能整份重读——一份大文件就是上万 token
     """
+    from difflib import SequenceMatcher
+
     probe = next((line.strip() for line in old.splitlines() if line.strip()), "")
     lines = text.splitlines()
     if not probe or not lines:
@@ -1368,7 +1330,7 @@ def _nearest(text: str, old: str) -> str:
     ratio = 0.0
     where = -1
     for i, line in enumerate(lines):
-        m = difflib.SequenceMatcher(None, probe, line.strip())
+        m = SequenceMatcher(None, probe, line.strip())
         # quick_ratio 是上界，算得快 万行的文件逐行算 ratio 要几百毫秒
         if m.quick_ratio() <= ratio:
             continue
@@ -1442,9 +1404,14 @@ def preview(name: str, args: dict, root: Path) -> list[tuple[str, str]]:
 class Toolbox:
     def __init__(self, root: Path, ask_model=None, on_remember=None, on_exit_plan=None,
                  spawn=None, ask_user=None):
+        from .codemap import CodeMap
         from .execution import Executor
+        from .mcp import Registry
+
         self.execution = Executor(self)
         self.root = root.resolve()
+        self.on_file_change = None
+        self.code_map = CodeMap(self.root)
         self.ask_model = ask_model      # (提示词) -> 回答，用于 web_fetch 的 prompt 模式
         self.on_remember = on_remember  # 记了新东西就回调，让系统提示当场重拼
         self.on_exit_plan = on_exit_plan  # (方案) -> (同意没, 说明)，切模式是 agent 的事
@@ -1455,21 +1422,16 @@ class Toolbox:
         self.files = files.Watcher()   # 写之前对一下版本，别盖掉模型没看见的改动
         self.jobs = jobs_mod.Jobs()    # bash 挂到后台的命令
         self.vision = False            # 当前模型认不认图片，由 agent 按模型配置写进来
-        # "这个用专用工具"每种只提醒一次，次次说会把它带跑偏 一个 bool 不够用了：
-        # native（bash 里的 grep/cat/find）、websearch（手搓搜索引擎地址）、
-        # symbol（拿 search 找裸标识符）三种各提一次
+        # 原生命令和网页搜索的提示各说一次。
         self.hinted: set[str] = set()
         # (路径, 写之前的内容，新建的是 None) 只记 write_file / edit_file 的改动：
         # bash 改的文件（sed -i、脚本）看不见，退不了，README 里说明了
         self.undo_stack: list[tuple[Path, bytes | None]] = []
-        self.lsp = lsp.Pool(self.root)  # 语言服务器，按需起、退出时杀
-        self.lsp.on_activity = self._lsp_activity
-        self.lsp.execution = self.execution
         # bash 的 shell 状态（导出的变量、函数）第一次用到才建，退出时删
         self.shell_state: str | None = None
         # 技能：名字 -> Skill 由 agent 在载入时写进来（项目那份要先经用户同意）
         self.skills: dict[str, skills_mod.Skill] = {}
-        self.mcp = mcp.Registry(self.root)  # 外部 MCP 服务器的工具，启动时载入
+        self.mcp = Registry(self.root)  # 外部 MCP 服务器的工具，启动时载入
         # 这段对话读过的第一份外部内容（网页 / 搜索 / MCP），空串就是没读过
         # 由 agent 记（它看得见每条结果），这里只拿它决定 bash 断不断网
         self.outside = ""
@@ -1484,14 +1446,6 @@ class Toolbox:
 
         只查语法，`ast.parse`，标准库，零成本。**出任何问题都返回空** ——
         这是个帮忙的东西，不该让它把写文件弄失败。
-
-        **语言服务器的诊断不往这里报。** 一度报过整个文件的，12 道题配对 A/B
-        量出来是负收益：轮数 +53%、token +72%、解决率没动。整文件的诊断会把它
-        引去修它没造成的问题（大文件里早就存在的类型错、未定义名）；当初特意设成
-        「不标 is_error、只报文字」也没挡住，文字本身就足够带偏。
-        取诊断的那套（`diagnose` / `drain`）也一并从 `lsp.py` 删了 —— 留着就是
-        没人调、没用例盯的死代码。真要重做，得是**只报它改过的那几行**，
-        那需要改动行号，跟原来那个整文件的签名本来就不是一回事。
 
         **而且要报「你把它弄坏了」，不是「它是坏的」。** `before` 给了就先看
         改之前能不能解析：本来就解析不了的（半截文件、模板、故意写的片段），
@@ -1578,14 +1532,16 @@ class Toolbox:
 
     def _run_raw(self, name: str, args: dict) -> ToolResult:
         # Unknown tools and MCP (including self-declared read-only) may write.
-        if name in self.mcp.tools or name not in {"read_file", "list_files", "search", "glob", "grep", "web_search", "web_fetch", "skill", "job"}:
+        if name in self.mcp.tools or name not in {"read_file", "list_files", "search", "code_map", "glob", "grep", "web_search", "web_fetch", "skill", "job"}:
             callback = getattr(self, "on_mutation", None)
             if callback:
                 callback("git_read" if name == "git" and args.get("action") != "commit" else name)
         if name in self.mcp.tools:
+            from .mcp import RequestFailure
+
             try:
                 text, failed = self.mcp.call(name, args, self.execution.control, facts=True)
-            except mcp.RequestFailure as exc:
+            except RequestFailure as exc:
                 result = ToolResult(str(exc), is_error=True, summary=str(exc))
                 result.execution_started = exc.started
                 result.execution_unknown = exc.started and not exc.known
@@ -1877,10 +1833,23 @@ class Toolbox:
         if missing is not None:
             return missing
 
+        if args.get("outline"):
+            from .outline import outline
+
+            try:
+                symbols = outline(target)
+            except (SyntaxError, ValueError) as exc:
+                return ToolResult(str(exc), is_error=True, summary="无法提取大纲")
+            body = "\n".join(symbols)
+            return ToolResult(_truncate(body) or "没有识别到代码符号",
+                              summary="代码大纲，%d 个符号" % len(symbols))
+
         if images.kind(target):
             return self._read_image(target, args["path"])
 
         if target.suffix.lower() == ".pptx":
+            from .presentation_content import PresentationError, inspect_content
+
             try:
                 presentation = inspect_content(target, offset=args.get("offset", 1),
                                                limit=args.get("limit"), watcher=self.files,
@@ -2000,6 +1969,8 @@ class Toolbox:
                 f.write(content)
             self.files.record(target, target.read_bytes())
             whole = target.read_text(encoding="utf-8")
+            if self.on_file_change and before is not None:
+                self.on_file_change(target, before, whole)
             total = whole.count("\n") + 1
             n = content.count("\n") + 1
             bad, broken = self._diagnose(target, whole, before=before)
@@ -2010,6 +1981,8 @@ class Toolbox:
                 summary=f"追加 {n} 行" + ("，但有错" if bad else ""))
         target.write_text(content, encoding="utf-8")
         self.files.record(target, content.encode("utf-8"))
+        if self.on_file_change and (not existed or before is not None):
+            self.on_file_change(target, before or "", content)
         n = content.count("\n") + 1
         verb = "覆盖" if existed else "新建"
         bad, broken = self._diagnose(target, content, before=before)
@@ -2061,6 +2034,8 @@ class Toolbox:
         self._snapshot(target)
         target.write_text(updated, encoding="utf-8")
         self.files.record(target, updated.encode("utf-8"))
+        if self.on_file_change:
+            self.on_file_change(target, text, updated)
         head = (f"已编辑 {args['path']}，{len(edits)} 处改动、替换 {total} 处" if len(edits) > 1
                 else (f"已编辑 {args['path']}，替换 {total} 处" if total > 1 else f"已编辑 {args['path']}"))
         bad, broken = self._diagnose(target, updated, before=text)
@@ -2073,24 +2048,36 @@ class Toolbox:
         )
 
     def _tool_list_files(self, args: dict) -> ToolResult:
-        pattern = args.get("pattern", "**/*")
-        rx = glob_re(str(pattern))
+        pattern = str(args.get("pattern", "**/*"))
+        rx = glob_re(pattern)
+        parts = [part for part in pattern.split("/") if part]
+        prefix = []
+        for part in parts[:-1]:
+            if any(char in part for char in "*?["):
+                break
+            prefix.append(part)
+        recursive = "**" in parts
         matches = []
         capped = False
-        # 走 os.walk 而不是 glob，是为了在**目录一级**剪掉 .venv / node_modules：
-        # glob 会把它们里面每个文件都吐出来再让我们一个个 stat 掉，本仓库实测
-        # 8455 次 stat、178 毫秒，而真正要列的只有 54 个文件（剪枝后 0 毫秒）
-        for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = sorted(d for d in dirnames if d not in files.IGNORE_DIRS)
-            here = Path(dirpath).relative_to(self.root)
-            for name in sorted(filenames):
-                rel = str(here / name) if str(here) != "." else name
-                if not rx.match(rel):
-                    continue
-                matches.append(rel)
-                if len(matches) >= LIST_CAP:
-                    capped = True
-                    break
+        for directory, dirs, names in os.walk(self.root):
+            relative = os.path.relpath(directory, self.root)
+            here = "" if relative == "." else relative.replace(os.sep, "/") + "/"
+            depth = here.count("/")
+            if depth < len(prefix):
+                name = prefix[depth]
+                dirs[:] = [name] if name in dirs and name not in files.IGNORE_DIRS else []
+                continue
+            if recursive or depth + 1 < len(parts):
+                dirs[:] = sorted(name for name in dirs if name not in files.IGNORE_DIRS)
+            else:
+                dirs.clear()
+            for name in sorted(names):
+                rel = here + name
+                if rx.match(rel):
+                    matches.append(rel.replace("/", os.sep))
+                    if len(matches) >= LIST_CAP:
+                        capped = True
+                        break
             if capped:
                 break
         matches.sort()      # os.walk 是逐目录来的，父目录的文件会排在子目录前面
@@ -2113,10 +2100,12 @@ class Toolbox:
             blocked = _blocked_fetch(url)
             if blocked:
                 return blocked
+        import urllib.request
+
         request = urllib.request.Request(url, headers={"User-Agent": _WEB_UA, **(headers or {})})
         request._feiyu_allow_local = allow_local
         try:
-            with _opener.open(request, timeout=_WEB_TIMEOUT) as reply:
+            with _web_opener().open(request, timeout=_WEB_TIMEOUT) as reply:
                 ctype = (reply.headers.get_content_type() or "").lower()
                 charset = reply.headers.get_content_charset() or "utf-8"
                 raw = reply.read(_WEB_MAX_BYTES)
@@ -2130,12 +2119,14 @@ class Toolbox:
 
     def _firecrawl_post(self, where: str, key: str, payload: bytes):
         """POST 一次 Firecrawl 返回 (解好的 JSON, "") 或 (None, 错误原文) """
+        import urllib.request
+
         request = urllib.request.Request(
             where, data=payload,
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
                      "User-Agent": _WEB_UA})
         try:
-            with _service_opener.open(request, timeout=FIRECRAWL_TIMEOUT) as reply:
+            with _web_opener(service=True).open(request, timeout=FIRECRAWL_TIMEOUT) as reply:
                 raw = json.loads(reply.read(_WEB_MAX_BYTES).decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
             # 报错正文要带上 额度用完（402）和 key 不对（401）只看状态码分不清
@@ -2354,12 +2345,14 @@ class Toolbox:
             "n": 1,
             "size": str(args.get("size") or one.get("size") or "1024x1024"),
         }).encode("utf-8")
+        import urllib.request
+
         request = urllib.request.Request(
             base + "/images/generations", data=body,
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + key,
                      "User-Agent": _WEB_UA})
         try:
-            with _service_opener.open(request, timeout=IMAGE_TIMEOUT) as reply:
+            with _web_opener(service=True).open(request, timeout=IMAGE_TIMEOUT) as reply:
                 raw = json.loads(reply.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
             detail = _error_body(exc, 300)
@@ -2388,7 +2381,7 @@ class Toolbox:
                 return ToolResult("接口回的图片地址指向 %s，不抓 " % bad,
                                   is_error=True, summary="地址可疑")
             try:
-                with _opener.open(urllib.request.Request(
+                with _web_opener().open(urllib.request.Request(
                         where, headers={"User-Agent": _WEB_UA}), timeout=IMAGE_TIMEOUT) as reply:
                     blob = reply.read(IMAGE_MAX_BYTES)
             except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
@@ -2507,24 +2500,34 @@ class Toolbox:
                           summary="记住了" if ok else "没记：" + note[:40])
 
     def _git(self, *argv: str) -> tuple[int, str]:
-        """在工作区根目录跑一条 git，返回 (退出码, 合并后的输出)
+        """在工作区根目录运行结构化 Git 命令。读取时禁用仓库配置的外部程序。"""
+        env = _child_env()
+        flags = []
+        if argv[0] != "commit":
+            flags = ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+                     "-c", "core.hooksPath=" + os.devnull]
+            env.update(GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+                       GIT_TERMINAL_PROMPT="0")
 
-        **读的那几样不许拉起仓库配置里写的程序。** git 工具在沙箱外跑、而且出厂就放行
-        （Git(status/diff/log)），可 `.git/config` 在工作区里、auto 模式下 write_file
-        不用问 —— 往里写一句 `core.fsmonitor = curl …`，下一次 `git status` 就把它跑了，
-        沙箱开着也挡不住 fsmonitor 对这几样没用处，关掉只是慢一点
-        """
-        if argv and argv[0] in ("status", "diff", "log", "rev-parse"):
-            argv = ("-c", "core.fsmonitor=false", *argv)
+        def run(*args):
+            return subprocess.run(["git", *flags, *args], cwd=self.root, capture_output=True,
+                                  text=True, timeout=GIT_TIMEOUT, env=env)
+
         try:
-            done = subprocess.run(
-                ["git", *argv], cwd=self.root, capture_output=True, text=True,
-                timeout=GIT_TIMEOUT, env=_child_env())
+            if argv[0] in ("status", "diff"):
+                # Worktree reads may run clean/process filters even without textconv.
+                configured = run("config", "--includes", "--null", "--name-only", "--get-regexp",
+                                 r"^filter\..*\.(clean|process|required)$")
+                if configured.returncode not in (0, 1):
+                    return configured.returncode, configured.stderr
+                for key in filter(None, configured.stdout.split("\0")):
+                    flags.extend(("-c", key + ("=false" if key.endswith(".required") else "=")))
+            done = run(*argv)
         except FileNotFoundError:
             return 127, "这台机器上没有 git"
         except subprocess.TimeoutExpired:
             return 124, "git 超过 %d 秒没结束" % GIT_TIMEOUT
-        return done.returncode, (done.stdout or "") + (done.stderr or "")
+        return done.returncode, done.stdout + done.stderr
 
     def _tool_git(self, args: dict) -> ToolResult:
         action = args.get("action")
@@ -2538,14 +2541,16 @@ class Toolbox:
         for p in paths:
             self._resolve(p)       # 路径不能出工作区，跟别的工具一个规矩
         handler = {"status": self._git_status, "diff": self._git_diff,
-                   "log": self._git_log, "commit": self._git_commit}.get(action)
+                   "log": self._git_log, "commit": self._git_commit,
+                   "show": self._git_inspect, "blame": self._git_inspect,
+                   "branch": self._git_inspect}.get(action)
         if handler is None:
-            return ToolResult("action 只能是 status / diff / log / commit ",
+            return ToolResult("action 只能是 status / diff / log / show / blame / branch / commit ",
                               is_error=True, summary="不认识的 action")
         return handler(args, paths)
 
     def _git_status(self, args: dict, paths: list[str]) -> ToolResult:
-        code, out = self._git("status", "--porcelain=v1", "--branch", *(["--"] + paths if paths else []))
+        code, out = self._git("status", "--porcelain=v1", "--branch", "--ignore-submodules=dirty", *(["--"] + paths if paths else []))
         if code != 0:
             return ToolResult(out, is_error=True, summary="git status 失败")
         lines = out.splitlines()
@@ -2560,12 +2565,12 @@ class Toolbox:
         scope = ["--staged"] if args.get("staged") else []
         tail = ["--"] + paths if paths else []
         # 外部 diff 程序和 textconv 同理：配置里写的命令，git diff 会照着跑
-        code, stat = self._git("diff", "--no-ext-diff", "--no-textconv", "--stat", *scope, *tail)
+        code, stat = self._git("diff", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty", "--stat", *scope, *tail)
         if code != 0:
             return ToolResult(stat, is_error=True, summary="git diff 失败")
         if not stat.strip():
             return ToolResult("没有%s改动 " % ("已暂存的" if scope else ""), summary="没有改动")
-        code, body = self._git("diff", "--no-ext-diff", "--no-textconv", *scope, *tail)
+        code, body = self._git("diff", "--no-ext-diff", "--no-textconv", "--submodule=short", "--ignore-submodules=dirty", *scope, *tail)
         if code != 0:
             return ToolResult(body, is_error=True, summary="git diff 失败")
         summary = stat.strip().splitlines()[-1].strip()
@@ -2580,7 +2585,7 @@ class Toolbox:
     def _git_log(self, args: dict, paths: list[str]) -> ToolResult:
         n = max(1, min(int(args.get("n") or GIT_LOG_N), 200))
         tail = ["--"] + paths if paths else []
-        code, out = self._git("log", "--oneline", "--no-decorate", "-n", str(n), *tail)
+        code, out = self._git("log", "--oneline", "--no-decorate", "--no-show-signature", "-n", str(n), *tail)
         if code != 0:
             if "does not have any commits" in out or "bad default revision" in out:
                 return ToolResult("还没有任何提交 ", summary="没有提交")
@@ -2588,6 +2593,24 @@ class Toolbox:
         rows = out.strip().splitlines()
         return ToolResult(out.strip() or "还没有任何提交 ",
                           summary="%d 条提交" % len(rows), detail=_peek(rows, 4))
+
+    def _git_inspect(self, args: dict, paths: list[str]) -> ToolResult:
+        action = args["action"]
+        revision = args.get("revision")
+        if revision is not None and not re.fullmatch(r"[a-zA-Z0-9_./@][a-zA-Z0-9_./@~^+-]*", revision):
+            return ToolResult("revision 必须是单个版本名", is_error=True, summary="版本无效")
+        if action == "branch":
+            argv = ["branch", "--list", "--no-color"]
+        elif action == "show":
+            argv = ["show", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--submodule=short",
+                    "--end-of-options", revision or "HEAD", "--", *paths]
+        else:
+            if len(paths) != 1:
+                return ToolResult("blame 需要一个文件路径", is_error=True, summary="缺少文件")
+            argv = ["blame", "--no-textconv", revision or "HEAD", "--", paths[0]]
+        code, out = self._git(*argv)
+        return ToolResult(_truncate(out.rstrip()) or "没有结果", is_error=code != 0,
+                          summary="git " + action + (" 失败" if code else ""))
 
     def _git_commit(self, args: dict, paths: list[str]) -> ToolResult:
         message = str(args.get("message") or "").strip()
@@ -2619,133 +2642,24 @@ class Toolbox:
         return ToolResult(body, summary="已提交 %s，%d 个文件" % (short.strip(), len(files)),
                           detail=_peek(files, 4))
 
-    def _lsp_activity(self):
-        self._unisolated_lsp = True
-        callback = getattr(self, 'on_mutation', None)
-        if callback:
-            callback('symbol')
-
-    def _tool_symbol(self, args: dict) -> ToolResult:
-        if os.name == 'nt':
-            return ToolResult('Windows 暂不支持安全 LSP 生命周期；请使用 read_file/search',
-                              is_error=True, summary='平台不支持 LSP')
-        self._unisolated_lsp = True
-        action = args.get("action")
-        allowed = ("definition", "references", "outline") if outline_on() else (
-            "definition", "references")
-        if action not in allowed:
-            return ToolResult("action 只能是 %s " % " / ".join(allowed), is_error=True)
-        target = self._resolve(args["path"])
-        if not target.is_file():
-            return ToolResult(f"{args['path']} 不存在 ", is_error=True, summary="文件不存在")
-        if action == "outline":
-            return self._outline(target, args["path"])
-        name = str(args.get("name") or "").strip()
-        if not name:
-            return ToolResult("name 是空的 ", is_error=True)
-        if lsp.server_for(target) is None:
-            return ToolResult(
-                "这种文件没有可用的语言服务器（%s 认的是 %s） 退回用 search 找 " % (
-                    target.suffix or "无后缀", "、".join(sorted({v[0] for v in lsp.SERVERS.values()}))),
-                is_error=True, summary="没有语言服务器")
-        text = target.read_text(encoding="utf-8", errors="replace")
-        spot = lsp.find_position(text, name, args.get("line"))
-        if spot is None:
-            where = "第 %s 行" % args["line"] if args.get("line") else "文件里"
-            return ToolResult(f"{where}找不到 {name} 这个词 ", is_error=True, summary="找不到符号")
-        try:
-            client = self.lsp.get(target)
-            client.open(target, text)
-            spots = client.locate(action, target, *spot)
-        except (OSError, RuntimeError) as exc:
-            from .taskstate import PersistenceError
-            if isinstance(exc, PersistenceError):
-                raise
-            result = ToolResult("语言服务器出错：%s 退回用 search 找 " % exc,
-                              is_error=True, summary="语言服务器出错")
-            result.execution_unknown = True
-            return result
-        rows = []
-        capped = len(spots) > lsp.MAX_RESULTS
-        file_lines = {}
-        for hit in spots[:lsp.MAX_RESULTS]:
-            path = hit["path"]
-            try:
-                rel = path.relative_to(self.root)
-            except ValueError:
-                rel = path      # 标准库、依赖里的定义，照样报出来
-            try:
-                if path not in file_lines:
-                    file_lines[path] = path.read_text(encoding="utf-8", errors="replace").splitlines()
-                line_text = file_lines[path][hit["line"]]
-            except (OSError, IndexError):
-                file_lines.setdefault(path, [])
-                line_text = ""
-            rows.append(f"{rel}:{hit['line'] + 1}:{line_text}")
-        if not rows:
-            return ToolResult("语言服务器没找到 可能它还没分析完这个项目，或者这个名字它认不出来；"
-                              "退回用 search 试试 ", summary="没找到")
-        label = "定义" if action == "definition" else "引用"
-        body = "\n".join(rows)
-        if capped:
-            body += "\n\n…（只列了前 %d 处，还有更多）" % lsp.MAX_RESULTS
-        return ToolResult(body, summary="%d 处%s%s" % (len(rows), label, "（已截断）" if capped else ""),
-                          detail=_peek(rows))
-
-    def _outline(self, target: Path, shown: str) -> ToolResult:
-        """文件骨架：类 / 函数 / 方法 + 行号
-
-        **给的是路标，不是内容。** 一个 2476 行的文件整份读进来是一万六千多
-        token，而且每一轮都要重发；骨架只有几百。看完再用 read_file 的
-        offset/limit 读那一段 —— 系统提示里"大文件先定位再读"一直缺的就是这个。
-        """
-        if lsp.server_for(target) is None:
-            return ToolResult(
-                "这种文件没有可用的语言服务器（%s 认的是 %s） 退回用 search 找 " % (
-                    target.suffix or "无后缀",
-                    "、".join(sorted({v[0] for v in lsp.SERVERS.values()}))),
-                is_error=True, summary="没有语言服务器")
-        text = target.read_text(encoding="utf-8", errors="replace")
-        try:
-            rows = self.lsp.get(target).outline(target, text)
-        except (OSError, RuntimeError) as exc:
-            from .taskstate import PersistenceError
-            if isinstance(exc, PersistenceError):
-                raise
-            result = ToolResult("语言服务器出错：%s 退回用 search 找 " % exc,
-                              is_error=True, summary="语言服务器出错")
-            result.execution_unknown = True
-            return result
-        total = len(text.splitlines())
-        if not rows:
-            return ToolResult(
-                "%s 里没找到类或函数（共 %d 行） 可能它还没分析完，或者这份文件"
-                "本来就没有结构 —— 直接 read_file 看吧 " % (shown, total),
-                summary="没有结构")
-        lines = ["%s（共 %d 行）的结构，**这是路标不是内容** —— "
-                 "找到要看的那一处，再用 read_file 的 offset / limit 读那一段：" % (shown, total)]
-        for r in rows[:lsp.MAX_OUTLINE]:
-            lines.append("%s%s %s  第 %d 行" % (
-                "  " * r["depth"], r["kind"] or "?", r["name"], r["line"]))
-        capped = len(rows) > lsp.MAX_OUTLINE
-        if capped:
-            lines.append("…（只列了前 %d 项，还有 %d 项）"
-                         % (lsp.MAX_OUTLINE, len(rows) - lsp.MAX_OUTLINE))
-        return ToolResult(
-            "\n".join(lines),
-            summary="%d 项结构 / 共 %d 行%s" % (
-                min(len(rows), lsp.MAX_OUTLINE), total, "（已截断）" if capped else ""),
-            detail=_peek(lines[1:], 4))
+    def _tool_code_map(self, args: dict) -> ToolResult:
+        from .codemap import describe
+        control = self.execution.control
+        result = self.code_map.search(args.get("query", ""), args.get("limit", 6),
+                                      check=control.check if control else lambda: None)
+        places = [f"{row['path']}:{row['line']}" for row in result["rows"]]
+        return ToolResult(describe(result), summary=f"匹配 {result['matches']} 个文件",
+                          detail=_peek(places, 4))
 
     def _tool_search(self, args: dict) -> ToolResult:
         regex = args["regex"]
         glob = args.get("glob", "")
         context = max(0, min(int(args.get("context") or 0), SEARCH_MAX_CONTEXT))
         files_only = bool(args.get("files_only"))
-        re.compile(regex)      # 先在本地校验，语法错了当场报，别等 rg 吐一坨
+        compiled = re.compile(regex)  # 校验本地正则语法，供 Python 兜底扫描复用
         hits, capped = _ripgrep(regex, glob, self.root, context, files_only)
         if hits is None:
-            hits, capped = self._scan(regex, glob, context, files_only)
+            hits, capped = self._scan(compiled, glob, context, files_only)
         if not hits:
             return ToolResult("（无匹配）", summary="无匹配")
         # **截断必须说出来** 只报"200 处匹配"的话，模型会以为搜全了，
@@ -2756,48 +2670,50 @@ class Toolbox:
                 "把正则写窄一点，或者用 glob 限定范围）"
                 % (SEARCH_CAP, unit.split("（")[0])) if capped else ""
         note = "%d %s%s" % (len(hits), unit, "（已截断）" if capped else "")
-        tail += self._symbol_hint(regex, hits, files_only)
         return ToolResult("\n".join(hits) + tail, summary=note, detail=_peek(hits))
 
-    def _symbol_hint(self, regex: str, hits: list[str], files_only: bool) -> str:
-        """拿 search 找一个光秃秃的标识符时，提一句 symbol 没得提就返回空串
-
-        `symbol` 从 0.36.0 加进来到现在**一次都没被调用过**（同期 search 7 次、
-        bash 187 次）光秃秃的标识符正是它比文本搜索强的场合：文本搜索会把注释里的、
-        字符串里的、别的类里同名的一起捞上来，`references` 不会
-        要有装好的语言服务器才提——没有的话提了也是白提
-        """
-        if not _BARE_NAME.match(regex):
-            return ""
-        spot = _first_hit_path(hits, files_only)
-        if spot is None or lsp.server_for(self.root / spot) is None:
-            return ""
-        if not self._hint_once("symbol"):
-            return ""
-        return ("\n\n（提示：要找 %s 的定义或全部引用，用 symbol 工具更准 "
-                "path 填上面任意一处命中的文件、name 填 %s 就行：它按语义找，"
-                "注释里、字符串里和别处同名的东西不会混进来 ）" % (regex, regex))
-
-    def _scan(self, regex: str, glob: str, context: int = 0,
-              files_only: bool = False) -> tuple[list[str], bool]:
-        """没有 rg 时的兜底：纯 Python 逐行扫 141M 的仓库要 0.8 秒，rg 只要 6 毫秒 """
-        rx = re.compile(regex)
-        hits: list[str] = []
-        def all_files():
-            for directory, dirs, names in os.walk(self.root):
-                dirs[:] = [name for name in dirs if name not in files.IGNORE_DIRS]
-                for name in names:
-                    yield Path(directory) / name
-        for path in (self.root.glob(glob) if glob else all_files()):
-            if not path.is_file():
-                continue
-            if any(part in files.IGNORE_DIRS for part in path.relative_to(self.root).parts):
-                continue
+    def _search_files(self, glob: str):
+        # A bare recursive filename pattern can be evaluated during the walk.
+        # Keep pathlib for patterns with explicit directory components.
+        leaf = glob.removeprefix("**/")
+        if glob and (leaf == glob or not leaf or "/" in leaf or "**" in leaf
+                     or (os.name == "nt" and "\\" in leaf)):
+            for path in self.root.glob(glob):
+                if path.is_file() and not files.IGNORE_DIRS.intersection(path.relative_to(self.root).parts):
+                    yield path, str(path.relative_to(self.root))
+            return
+        directories = [("", str(self.root))]
+        while directories:
+            prefix, directory = directories.pop()
+            children = []
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        name = entry.name
+                        if name in files.IGNORE_DIRS:
+                            continue
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                children.append((prefix + name + os.sep, entry.path))
+                            elif (not leaf or fnmatch(name, leaf)) and entry.is_file():
+                                yield entry.path, prefix + name
+                        except OSError:
+                            continue
             except OSError:
                 continue
-            rel = path.relative_to(self.root)
+            directories.extend(reversed(children))
+
+    def _scan(self, regex: str | re.Pattern, glob: str, context: int = 0,
+              files_only: bool = False) -> tuple[list[str], bool]:
+        """没有 rg 或其正则不兼容时，用 Python 逐行搜。"""
+        rx = re.compile(regex)
+        hits: list[str] = []
+        for path, rel in self._search_files(glob):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as stream:
+                    text = stream.read()
+            except OSError:
+                continue
             lines = text.splitlines()
             if files_only:
                 if any(rx.search(line) for line in lines):
@@ -2836,54 +2752,32 @@ def _ripgrep(regex: str, glob: str, root: Path, context: int = 0,
     rg 的正则是 Rust 那套，不支持反向引用和前后瞻 语法不合它就报错退出，
     这时候退回 Python 扫——不能因为 rg 挑食就把整个搜索判死
     """
-    if not _shutil.which("rg"):
-        return None, False
     argv = ["rg", "--no-heading", "--color", "never", "--no-messages"]
     argv += ["--files-with-matches"] if files_only else ["--line-number"]
     if context and not files_only:
         argv += ["-C", str(context)]
     argv += ["-e", regex]
     if glob:
-        argv += ["-g", glob]
+        argv += ["--threads", "4", "-g", glob]
     for name in files.IGNORE_DIRS:
         argv += ["-g", "!" + name]
     argv.append(".")
     try:
         done = subprocess.run(argv, cwd=str(root), capture_output=True,
-                              text=True, timeout=SEARCH_TIMEOUT)
+                              encoding="utf-8", errors="replace", timeout=SEARCH_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None, False
     if done.returncode == 1:          # rg 用 1 表示"没匹配"，不是出错
         return [], False
     if done.returncode != 0:
         return None, False            # 多半是正则它不认，交给 Python 那套
-    rows = [line[2:] if line.startswith("./") else line
-            for line in done.stdout.splitlines() if line.strip()]
+    rows = list(islice((line[2:] if line.startswith("./") else line
+                       for line in done.stdout.splitlines() if line.strip()), SEARCH_CAP + 1))
     return rows[:SEARCH_CAP], len(rows) > SEARCH_CAP
 
 
 # bash 里这些命令都有专用工具 只看整条命令就一个简单段的情况，
 # 带管道 / 重定向 / && 的不算——那多半是真的在干别的
-# 光秃秃的标识符：没有任何正则记号，三个字符起（一两个字母多半是在搜别的东西）
-_BARE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{2,}$")
-
-
-# 命中行的格式跟 rg 一致：匹配行是 `路径:行号:正文`，带 context 时的上下文行
-# 是 `路径-行号-正文` 只认匹配行——路径里本来就可能有 `-`，按 `-` 切会切错
-_HIT_LINE = re.compile(r"^(.+?):\d+:")
-
-
-def _first_hit_path(hits: list[str], files_only: bool) -> str | None:
-    """从命中行里取第一个文件路径 取不到返回 None """
-    for hit in hits:
-        if files_only:
-            return hit or None
-        found = _HIT_LINE.match(hit)
-        if found:
-            return found.group(1)
-    return None
-
-
 _NATIVE = {"grep": "search", "rg": "search", "egrep": "search",
            "cat": "read_file", "head": "read_file", "tail": "read_file",
            "find": "list_files", "ls": "list_files", "tree": "list_files"}

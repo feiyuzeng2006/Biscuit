@@ -2,7 +2,7 @@
 
 两种传输，都不引依赖：
 
-- **stdio**（一行一个 JSON），跟 lsp.py 同一套读法
+- **stdio**（一行一个 JSON）
 - **streamable-http**（0.76.0 加的），urllib 打 POST，回的是 JSON 或 SSE 两种之一
 
 HTTP 这条原来刻意不做，理由是「本机能跑的服务器几乎都有 stdio 形态」 遇到

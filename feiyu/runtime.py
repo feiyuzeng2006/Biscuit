@@ -1,6 +1,5 @@
 """Keep the frozen Linux backend's libraries separate from host programs."""
 import os
-import ssl
 import sys
 
 
@@ -27,6 +26,8 @@ def configure_frozen_environment():
     # Respect explicit corporate/custom trust stores, including deliberate failures.
     if 'SSL_CERT_FILE' in os.environ or 'SSL_CERT_DIR' in os.environ:
         return
+    import ssl
+
     if ssl.create_default_context().cert_store_stats()['x509_ca']:
         return
     for path in ('/etc/ssl/certs/ca-certificates.crt', '/etc/pki/tls/certs/ca-bundle.crt',

@@ -31,7 +31,6 @@ class ParentControlTests(unittest.TestCase):
         self.agent.backend = FakeBackend([])
         self.agent.name = 'fake'
         self.addCleanup(lambda: self.agent._task_store and self.agent._task_store.close())
-        self.addCleanup(self.agent.toolbox.lsp.close)
 
     def charge(self, backend, cost=.3):
         backend.tokens_total += 10

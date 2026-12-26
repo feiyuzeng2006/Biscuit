@@ -15,6 +15,17 @@ class WorkerError(RuntimeError):
     pass
 
 
+# Only these public error identifiers may leave the isolated SDK worker.
+# Raw messages, response bodies, headers and identifiers from other services
+# can contain user content or credentials.
+_ADMISSION = frozenset({
+    "subscription_sharing_user_not_eligible", "subscription_sharing_usage_limit_exceeded",
+    "subscription_sharing_unsupported_capability", "subscription_sharing_route_not_supported",
+    "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
+    "chatpass_v2_invalid_authorization_context",
+})
+
+
 def plain(value):
     if hasattr(value, 'model_dump'):
         return value.model_dump(mode='json')
@@ -40,6 +51,8 @@ def decode(raw):
 
 
 def restore(provider, kind, value):
+    if provider == 'responses':
+        return value
     if provider == 'anthropic':
         from anthropic._models import construct_type
         from anthropic.types import Message, RawMessageStreamEvent
@@ -52,6 +65,7 @@ def restore(provider, kind, value):
 
 
 def worker_main():
+    provider = None
     def read(n):
         out = bytearray()
         while len(out) < n:
@@ -70,15 +84,28 @@ def worker_main():
         if size > MAX_FRAME:
             return 2
         req = decode(read(size))
-        if req['kind'] != 'request' or req['provider'] not in ('anthropic', 'openai'):
+        if req['kind'] != 'request' or req['provider'] not in ('anthropic', 'openai', 'responses'):
             return 2
         provider = req['provider']
+        plan = req['client'].pop('subscription', False) or provider == 'responses'
+        if plan:
+            if provider == 'anthropic' or not req['client'].get('api_key') or not req['client'].get('base_url'):
+                return 2
+            # This worker handles one request and exits. Never inherit API
+            # project/billing headers or default credentials for a plan.
+            for name in list(os.environ):
+                if name.startswith('OPENAI_'):
+                    os.environ.pop(name, None)
         if provider == 'anthropic':
             from anthropic import Anthropic as Client
         else:
             from openai import OpenAI as Client
+        if plan:
+            from openai import DefaultHttpxClient
+            req['client']['http_client'] = DefaultHttpxClient(follow_redirects=False)
         with Client(**req['client'], max_retries=0) as client:
-            api = client.messages if provider == 'anthropic' else client.chat.completions
+            api = (client.messages if provider == 'anthropic' else client.responses
+                   if provider == 'responses' else client.chat.completions)
             if req['operation'] == 'ask':
                 send('result', value=plain(api.create(**req['kwargs'])))
             elif req['operation'] == 'stream':
@@ -98,6 +125,9 @@ def worker_main():
     except Exception as exc:
         # Only predicates used by parent retry/cache policy cross the trust boundary.
         code = getattr(exc, 'status_code', None)
+        admission = getattr(exc, 'code', None) if provider == 'responses' else None
+        if not isinstance(admission, str) or admission not in _ADMISSION:
+            admission = None
         directive = getattr(getattr(exc, 'response', None), 'headers', {}).get('x-should-retry')
         from .providers import _cache_rejected
         from .sdk_errors import OVERFLOW_WORDS, _LIMIT_IN_ERROR, MIN_LEARNED_LIMIT
@@ -109,6 +139,7 @@ def worker_main():
             send('error', name=type(exc).__name__ if type(exc).__name__ in (
                 'APIConnectionError', 'APITimeoutError', 'RetryableError') else 'SDKError',
                  status=code if type(code) is int else None,
+                 admission=admission,
                  retry=directive if directive in ('true', 'false') else None,
                  cache_rejected=bool(_cache_rejected(exc)), overflow=overflow, context_limit=context_limit)
         except Exception:
@@ -224,6 +255,7 @@ class Exchange:
                             'RetryableError') else 'SDKError', (WorkerError,), {})
                         exc = cls('SDK worker request failed (details redacted)')
                         exc.status_code = msg.get('status')
+                        exc.admission = msg.get('admission')
                         exc.response = SimpleNamespace(headers={'x-should-retry': msg.get('retry')})
                         exc.sdk_cache_rejected = msg.get('cache_rejected', False)
                         exc.sdk_overflow = msg.get('overflow', False)

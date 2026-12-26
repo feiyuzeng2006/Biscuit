@@ -1,8 +1,6 @@
+import hashlib
 import json
 import os
-import urllib.error
-import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from contextlib import nullcontext
 from functools import wraps
@@ -10,7 +8,7 @@ import time
 
 from .runcontrol import active_control
 
-from . import pricing, native_history
+from . import __version__, pricing, native_history
 
 
 # Explicit retries are accounted separately; SDK internal retries are disabled.
@@ -176,15 +174,24 @@ class ToolOutput:
 
 def build_backend(entry: dict, *, system: str, tools: list[dict]):
     """按一条模型配置建后端 配置全部来自 keys.py """
-    cls = AnthropicBackend if entry.get("kind") == "anthropic" else OpenAICompatBackend
-    backend = cls(
-        system=system,
-        tools=tools,
-        model=entry["model"],
-        base_url=entry.get("base_url"),
-        api_key=entry["key"],
-        max_tokens=entry.get("max_tokens"),
-    )
+    if entry.get("kind") == "chatgpt":
+        from .responses import ChatGPTBackend
+        backend = ChatGPTBackend(system=system, tools=tools, model=entry["model"],
+                                 account=entry["account"])
+    else:
+        cls = AnthropicBackend if entry.get("kind") == "anthropic" and not entry.get("plan") else OpenAICompatBackend
+        base = entry.get("base_url")
+        if entry.get("plan"):
+            from .subscriptions import plan_for
+            base = plan_for(entry["plan"])["base_url"]
+        backend = cls(system=system, tools=tools, model=entry["model"], base_url=base,
+                      api_key=entry["key"], max_tokens=entry.get("max_tokens"))
+        backend.plan = entry.get("plan")
+        if backend.plan:
+            # Use the selected plan's fixed origin and explicit credential
+            # even when API defaults are present in the user's environment.
+            backend._worker_config[1]["subscription"] = True
+            backend._session = os.urandom(16).hex()
     # 能不能看图没法探测，只能按用户在 /key add 里填的来
     backend.vision = bool(entry.get("vision"))
     effort = str(entry.get("effort") or "").strip().lower()
@@ -196,7 +203,7 @@ def build_backend(entry: dict, *, system: str, tools: list[dict]):
         backend.thinking_on = bool(entry["thinking"])
     backend.configured_thinking = (backend.effort, backend.thinking_on)
     # 用户在 /key add 里填的价格优先于内置价格表
-    backend.rates = _as_rates(entry.get("price"))
+    backend.rates = None if entry.get("plan") or entry.get("kind") == "chatgpt" else _as_rates(entry.get("price"))
     return backend
 
 
@@ -285,6 +292,18 @@ class Billing:
     rates: tuple[float, float, float] | None = None
 
     def _sdk_call(self, operation, **kwargs):
+        if operation == "stream" and getattr(self, "vision", True) is False:
+            from .history_switch import text_only
+            kwargs["messages"] = text_only(kwargs["messages"])
+        if getattr(self, "plan", None):
+            headers = {"User-Agent": f"Biscuit/{__version__}"}
+            if self.plan == "opencode-go":
+                control = active_control.get()
+                sid = getattr(getattr(control, "state", None), "session_id", None) or self._session
+                # Stable across resumes, unique per conversation and opaque
+                # to the provider. Never put a project path in a header.
+                headers["x-opencode-session"] = "ses_" + hashlib.sha256(str(sid).encode()).hexdigest()[:32]
+            kwargs["extra_headers"] = headers
         if self.client is getattr(self, '_worker_client', None):
             from .sdk_worker import Exchange, ask
             provider, config = self._worker_config
@@ -697,6 +716,9 @@ class OpenAICompatBackend(Billing):
         ])
 
     def list_models(self) -> list[str]:
+        if getattr(self, "plan", None):
+            from .subscriptions import plan_for
+            return list(dict.fromkeys([self.model, *plan_for(self.plan)["examples"]]))
         try:
             return sorted(m.id for m in self.client.models.list().data)
         except Exception:
@@ -941,14 +963,6 @@ _LIST_HINTS = {
 }
 
 
-class _Stay(urllib.request.HTTPRedirectHandler):
-    """**不跟重定向。** urllib 跟过去的时候会把 Authorization / x-api-key 原样带到
-    新的 host 上 —— 问一句模型清单把 key 送给了第三方，比列不出来糟得多 """
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def models_url(kind: str, base_url: str) -> str:
     if kind == "anthropic":
         base = (base_url or ANTHROPIC_BASE).rstrip("/")
@@ -958,6 +972,15 @@ def models_url(kind: str, base_url: str) -> str:
 
 def list_models(kind: str, base_url: str, key: str) -> list[dict]:
     """读取模型 ID 和接口明确声明的容量、图像输入能力。出错抛 ValueError，措辞是给人看的，**不带 key** """
+    import urllib.request
+
+    class _Stay(urllib.request.HTTPRedirectHandler):
+        """**不跟重定向。** urllib 跟过去的时候会把 Authorization / x-api-key 原样带到
+        新的 host 上 —— 问一句模型清单把 key 送给了第三方，比列不出来糟得多 """
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     url = models_url(kind, base_url)
     parts = urllib.parse.urlparse(url)
     if parts.scheme not in ("http", "https") or not parts.netloc:

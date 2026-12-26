@@ -7,7 +7,7 @@ const prefix = `${process.platform}-${process.env.FEIYU_TEST_STAGE || (process.e
 export async function retainLayout(page, label) {
   await fs.mkdir(root, {recursive:true});
   const geometry = await page.evaluate(() => {
-    const selectors = ['.side','.sheet','.composer','#input','#send','.files-panel','.preview-empty','.file-preview'];
+    const selectors = ['.side','.sheet','.stream','.composer','#input','#send','.files-panel','.preview-empty','.file-preview'];
     return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,files:document.body.dataset.files,
       rects:Object.fromEntries(selectors.map(selector => {
         const el = document.querySelector(selector);
@@ -52,10 +52,32 @@ export async function checkLayout(application,page,content) {
           expect(r.x+r.width).toBeLessThanOrEqual(g.width+1);
           expect(r.y+r.height).toBeLessThanOrEqual(g.height+1);
         }
+        const composer = g.rects['.composer'];
+        const reading = g.rects['.stream'];
+        expect(Math.abs(composer.x - reading.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(composer.x + composer.width - reading.x - reading.width)).toBeLessThanOrEqual(1);
+        if (width === 1440 && !open) {
+          const welcome = await page.locator('#hello').count() > 0;
+          expect(Math.abs(composer.width - (welcome ? 860 : 764))).toBeLessThanOrEqual(2);
+        }
         if (open) {
           expect(g.rects['.files-panel'].x).toBeGreaterThanOrEqual(g.rects['.composer'].x+g.rects['.composer'].width);
           if (content === 'file') await expect(page.locator('.file-preview')).toContainText('Electron + Python agent.');
         }
+      }
+    }
+    if (content === 'file') {
+      await page.evaluate(() => setSide(true));
+      for (let count = 0; count < 3; count++) {
+        await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1098, 768));
+        await expect(page.locator('#side-toggle')).toHaveAttribute('aria-expanded', 'false');
+        await page.locator('#side-toggle').click();
+        await expect(page.locator('#nav-shelf')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#side-toggle')).toBeFocused();
+        expect(await page.evaluate(() => localStorage.getItem('feiyu.side'))).toBe('on');
+        await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1102, 768));
+        await expect(page.locator('#side-toggle')).toHaveAttribute('aria-expanded', 'true');
       }
     }
   } catch (error) {
@@ -66,4 +88,91 @@ export async function checkLayout(application,page,content) {
     await application.evaluate(({BrowserWindow},size) => BrowserWindow.getAllWindows()[0].setContentSize(...size),original);
   }
   console.log(`PASS ordinary input/Send hit testing, preview on/off (${content}), five window sizes; device scale recorded`);
+}
+
+export async function checkZoom(application, page) {
+  const original = await application.evaluate(({ BrowserWindow }) => {
+    const window = BrowserWindow.getAllWindows()[0];
+    return { size: window.getContentSize(), zoom: window.webContents.getZoomFactor() };
+  });
+  const baseDpr = await page.evaluate(() => devicePixelRatio);
+  const reports = [];
+  const file = page.locator('.files-panel');
+  const input = page.locator('#input');
+  const settle = () => page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  try {
+    await page.getByRole('button', { name: 'fixtures', exact: true }).click();
+    await file.getByRole('button', { name: 'wide.txt', exact: true }).click();
+    await expect(page.locator('#file-preview')).toContainText('very long line');
+    for (const zoom of [1, 1.25, 1.5]) {
+      const native = await application.evaluate(({ app, BrowserWindow, screen }, zoom) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        window.setContentSize(1440, 920);
+        window.webContents.setZoomFactor(zoom);
+        const display = screen.getDisplayMatching(window.getBounds());
+        return { platform: process.platform, electron: process.versions.electron,
+          displayScaleFactor: display.scaleFactor, refreshRate: display.displayFrequency,
+          gpu: app.getGPUFeatureStatus(), zoomFactor: window.webContents.getZoomFactor(), dip: window.getContentSize() };
+      }, zoom);
+      await expect.poll(() => page.evaluate(() => devicePixelRatio)).toBeCloseTo(baseDpr * zoom, 3);
+      await input.fill('中文 𠮷 😀 👩🏽‍💻 é\n' + '下一行 '.repeat(400));
+      await input.click();
+      await page.locator('#send').click({ trial: true });
+      await settle();
+      const geometry = await page.evaluate(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+        const root = document.documentElement;
+        const preview = document.querySelector('#file-preview');
+        const grid = getComputedStyle(document.body);
+        return { innerWidth, innerHeight, dpr: devicePixelRatio, clientWidth: root.clientWidth, scrollWidth: root.scrollWidth,
+          columns: grid.gridTemplateColumns, composer: rect('.composer'), input: rect('#input'),
+          panel: rect('.files-panel'), preview: rect('#file-preview'), previewScrollWidth: preview.scrollWidth,
+          previewClientWidth: preview.clientWidth, sheetWidth: document.querySelector('.sheet').clientWidth };
+      });
+      expect(geometry.scrollWidth).toBe(geometry.clientWidth);
+      expect(geometry.panel.right).toBeLessThanOrEqual(geometry.innerWidth);
+      expect(geometry.preview.right).toBeLessThanOrEqual(geometry.panel.right - 9);
+      expect(geometry.previewScrollWidth).toBeGreaterThan(geometry.previewClientWidth);
+      expect(geometry.composer.right).toBeLessThan(geometry.preview.left);
+      expect(geometry.input.height).toBeLessThanOrEqual(Math.ceil(geometry.innerHeight * .22));
+      const shot = 'stargaze-native-zoom-' + Math.round(zoom * 100) + '.png';
+      const png = await page.screenshot({ path: path.join(root, shot), animations: 'disabled' });
+      reports.push({ ...native, ...geometry, screenshot: shot, screenshotPixels: [png.readUInt32BE(16), png.readUInt32BE(20)] });
+    }
+    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(800, 560));
+    for (const width of [760, 759]) {
+      await application.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(800 / width), width);
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+      await settle();
+      const g = await page.evaluate(() => ({
+        fileTrack: getComputedStyle(document.body).getPropertyValue('--file-track'),
+        filePosition: getComputedStyle(document.querySelector('.files-panel')).position,
+        inert: document.querySelector('#conversation').inert,
+      }));
+      expect(g.filePosition).toBe(width === 759 ? 'fixed' : 'static');
+      expect(g.inert).toBe(width === 759);
+      if (width === 759) expect(g.fileTrack.trim()).toBe('0px');
+      else await input.click({ trial: true });
+      reports.push({ breakpoint: width, ...g });
+    }
+    await page.keyboard.press('Escape');
+    await expect(file).toBeHidden();
+    await expect(page.locator('#act-files')).toBeFocused();
+    await fs.writeFile(path.join(root, 'stargaze-native-zoom.json'), JSON.stringify(reports, null, 2));
+  } finally {
+    await application.evaluate(({ BrowserWindow }, previous) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.webContents.setZoomFactor(previous.zoom);
+      window.setContentSize(...previous.size);
+    }, original);
+    await input.fill('');
+    if (!await file.isVisible()) await page.locator('#act-files').click();
+    await file.getByRole('button', { name: '关闭 fixtures/wide.txt', exact: true }).click();
+    await file.getByRole('button', { name: '上一级目录' }).click();
+    await file.getByRole('button', { name: 'README.md', exact: true }).click();
+  }
+  console.log('PASS: Electron zoom 100/125/150%, 759/760 boundaries, contained long preview');
 }
