@@ -528,7 +528,7 @@ class TaskStore:
             if isinstance(path, str):
                 candidate = Path(os.path.abspath(Path(record['cwd']) / path))
                 if self.root.resolve() in candidate.parents:
-                    op['local_path'] = str(candidate.relative_to(self.root.resolve()))
+                    op['local_path'] = candidate.relative_to(self.root.resolve()).as_posix()
             op['before'] = self.observe(op)
             state.operations.append(op)
             self.save(state)

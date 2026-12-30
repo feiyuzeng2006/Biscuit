@@ -384,6 +384,20 @@ class RecoveryClosureTests(unittest.TestCase):
         self.assertEqual(len(agent._task_store.load(agent.task_id).operations), 1)
         self.assertEqual(len(agent._task_store.load(old).operations), 0)
 
+    def test_prepare_records_nested_file_with_forward_slashes(self):
+        nested = self.root / 'src'
+        nested.mkdir()
+        (nested / 'duration.mjs').write_text('export default 1;\n', encoding='utf-8')
+        operation = self.store.prepare(self.state, dict(
+            id='edit', call_id='edit', name='edit_file', source='model',
+            cwd=str(self.root), started=1.0,
+            args={'path': str(Path('src') / 'duration.mjs')},
+        ))
+        self.assertEqual(operation['local_path'], 'src/duration.mjs')
+        self.assertEqual(operation['before']['local']['status'], 'present')
+        self.assertEqual(self.store.load(self.state.task_id).operations[-1]['local_path'],
+                         'src/duration.mjs')
+
     def test_local_path_rejected_by_schema_and_observer(self):
         from dataclasses import asdict
         op = dict(id='op', name='write_file', source='model', cwd=str(self.root),
