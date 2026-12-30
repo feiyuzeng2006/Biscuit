@@ -57,7 +57,7 @@
             </div>
           </div>
 
-          <div class="card-stage" id="card-stage" data-tier="pro" data-flipped="false" role="button" tabindex="0" aria-label="Biscuit Pass 订阅卡，点击翻转正反面">
+          <div class="card-stage" id="card-stage" data-tier="pro" data-flipped="false" role="button" tabindex="0" aria-pressed="false" aria-description="点击翻转卡片">
             <div class="card-enter">
               <div class="card-tilt" id="card-tilt">
                 <div class="card-flipper">
@@ -175,6 +175,12 @@
           <p class="ledger-foot">
             国内模型按官方 API 返回的 Token 用量与网关美元费率结算，Grok 按 OpenRouter 返回的美元费用结算。账本中的汇率用于展示套餐构成，到账的美元额度以所选套餐为准。
           </p>
+          <div class="ledger-checkout" id="pass-checkout" hidden>
+            <button type="button" class="btn-solid" id="pass-buy">立即订阅</button>
+            <span role="status" id="pass-checkout-status"></span>
+            <a class="underline-tab" id="pass-pay-link" target="_blank" rel="noopener noreferrer" hidden>打开付款页面</a>
+            <button type="button" class="underline-tab" id="pass-cancel" hidden>取消</button>
+          </div>
         </div>
       </section>
 
@@ -332,7 +338,7 @@
           <details>
             <summary>如何开通或续费？支持退款吗？</summary>
             <p>
-              目前为小范围内测，通过下方邮箱或 GitHub 联系开通或续订。开通后 24 小时内，若已用额度低于 $0.05，可申请全额退款。
+              如套餐提供「立即订阅」，可在本页付款并领取兑换码。也可通过下方邮箱或 GitHub 联系开通或续订。开通后 24 小时内，若已用额度低于 $0.05，可申请全额退款。
             </p>
           </details>
         </div>
@@ -350,6 +356,13 @@
   </div>
 
   <button type="button" class="back-to-top" id="back-to-top" aria-label="回到顶部">↑</button>
+  <dialog class="pass-reveal" id="pass-reveal" aria-label="Biscuit Pass 已领取">
+    <div class="pass-showcase" id="pass-reveal-card"></div>
+    <div class="pass-reveal-actions">
+      <button type="button" class="btn-ghost" id="pass-copy">复制备份兑换码</button>
+      <button type="button" class="btn-solid" id="pass-start">开始使用</button>
+    </div>
+  </dialog>
   <script src="site.js" defer></script>
 </body>
 </html>

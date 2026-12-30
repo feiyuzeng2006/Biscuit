@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import test from 'node:test';
 import { sqliteLedger } from './local.mjs';
 import { createWorker } from './worker.mjs';
@@ -401,4 +402,208 @@ test('fx endpoint returns live USD/CNY rate with CORS and caches result', async 
   assert.equal(data.live, true);
   await app.fetch(new Request('http://localhost/v1/fx'), env);
   assert.equal(hits, 1);
+});
+
+const siteOrigin = 'https://biscuit.feiyuz123.com';
+const afdian = { AFDIAN_USER_ID: 'creator+fixture', AFDIAN_API_TOKEN: 'afdian-api-fixture', AFDIAN_PLAN_STARTER: 'tier / starter' };
+const creem = { CREEM_API_KEY: 'creem-api-fixture', CREEM_WEBHOOK_SECRET: 'creem-hook-fixture', CREEM_PRODUCT_PRO: 'prod_pro' };
+
+function paymentFixture(t, settings, fetcher) {
+  const db = sqliteLedger();
+  t.after(() => db.close());
+  const env = { DB: db, ADMIN_SECRET: admin, CORS_ORIGIN: siteOrigin, ...settings };
+  const app = createWorker(fetcher);
+  const call = (path, { method, data, raw, headers = {} } = {}) => {
+    const body = raw ?? (data === undefined ? undefined : JSON.stringify(data));
+    return app.fetch(new Request('https://gateway.example' + path, {
+      method: method ?? (body === undefined ? 'GET' : 'POST'),
+      headers: { origin: siteOrigin, ...headers }, body,
+    }), env, {});
+  };
+  return { db, call };
+}
+
+async function createOrder(fixture, plan_key) {
+  const response = await fixture.call('/v1/orders', { data: { plan_key } });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get('access-control-allow-origin'), siteOrigin);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  return response.json();
+}
+
+const claimFields = ({ order_id, claim_secret }) => ({ order_id, claim_secret });
+const claim = async (fixture, order) => fixture.call('/v1/orders/claim', { data: claimFields(order) });
+
+test('public plans, CORS, and unavailable checkout configuration', async t => {
+  const f = paymentFixture(t, { CREEM_API_KEY: 'incomplete', CREEM_PRODUCT_PRO: 'prod_pro' });
+  const response = await f.call('/v1/plans');
+  assert.equal(response.headers.get('access-control-allow-origin'), siteOrigin);
+  assert.equal(response.headers.get('vary'), 'Origin');
+  const data = await response.json();
+  assert.equal(data.provider, null);
+  assert.equal(data.checkout_enabled, false);
+  assert.deepEqual(data.plans.map(plan => [plan.plan_key, plan.plan_name, plan.cny_fen, plan.limit_usd, plan.days]), [
+    ['starter', '轻量档 · Starter', 1900, 2, 30], ['pro', '主力档 · Pro', 4900, 5.3, 30], ['max', '重度档 · Max', 9900, 11, 30],
+  ]);
+  for (const path of ['/v1/plans', '/v1/orders', '/v1/orders/claim']) {
+    const options = await f.call(path, { method: 'OPTIONS' });
+    assert.equal(options.status, 204);
+    assert.equal(options.headers.get('access-control-allow-origin'), siteOrigin);
+    const blocked = await f.call(path, { method: 'OPTIONS', headers: { origin: 'https://other.example' } });
+    assert.equal(blocked.headers.get('access-control-allow-origin'), null);
+    if (path !== '/v1/plans') assert.match(options.headers.get('access-control-allow-headers'), /Content-Type/);
+  }
+  const missing = await f.call('/v1/orders', { data: { plan_key: 'starter' } });
+  assert.equal(missing.status, 503);
+  assert.match((await missing.json()).error.message, /在线支付渠道尚未配置/);
+  assert.equal((await f.call('/v1/orders', { data: { plan_key: 'other' } })).status, 400);
+  assert.equal((await f.call('/v1/orders')).status, 405);
+});
+
+test('Afdian order URL, secret hash, expiration, and manual one-time claim under contention', async t => {
+  const f = paymentFixture(t, { ...afdian, ...creem });
+  const plans = await (await f.call('/v1/plans')).json();
+  assert.equal(plans.checkout_enabled, true);
+  assert.equal(plans.provider, 'afdian');
+  assert.deepEqual(plans.plans.map(plan => plan.checkout_available), [true, false, false]);
+  const order = await createOrder(f, 'starter');
+  const checkout = new URL(order.checkout_url);
+  assert.equal(checkout.origin + checkout.pathname, 'https://afdian.com/order/create');
+  assert.deepEqual(Object.fromEntries(checkout.searchParams), {
+    user_id: afdian.AFDIAN_USER_ID, plan_id: afdian.AFDIAN_PLAN_STARTER,
+    remark: order.order_id, custom_order_id: order.order_id,
+  });
+  assert.ok(!order.checkout_url.includes(order.claim_secret));
+  const stored = await f.db.prepare('SELECT * FROM orders WHERE id = ?').bind(order.order_id).first();
+  assert.equal(stored.claim_secret_hash, createHash('sha256').update(order.claim_secret).digest('hex'));
+  assert.equal(stored.expires_at - stored.created_at, 7_200_000);
+  assert.equal(Date.parse(order.expires_at), stored.expires_at);
+  assert.equal((await claim(f, { ...order, claim_secret: '0'.repeat(64) })).status, 404);
+  assert.deepEqual(await (await claim(f, order)).json(), { status: 'pending' });
+
+  const request = { data: { order_id: order.order_id, external_order_id: 'manual-receipt' } };
+  const unauthorized = await f.call('/admin/orders/fulfill', request);
+  assert.equal(unauthorized.status, 401);
+  assert.equal(unauthorized.headers.get('access-control-allow-origin'), null);
+  request.headers = { authorization: 'Bearer ' + admin };
+  for (const response of await Promise.all([f.call('/admin/orders/fulfill', request), f.call('/admin/orders/fulfill', request)])) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('access-control-allow-origin'), null);
+    assert.deepEqual(await response.json(), { order_id: order.order_id, status: 'paid' });
+  }
+
+  const [first, second] = await Promise.all(Array.from({ length: 2 }, async () => (await claim(f, order)).json()));
+  const issued = [first, second].find(value => value.token);
+  assert.match(issued.token, /^biscuit_[0-9a-f]{64}$/);
+  assert.equal(issued.limit_usd, 2);
+  assert.equal(issued.plan, '轻量档 · Starter');
+  assert.equal(issued.plan_key, 'starter');
+  assert.equal(issued.status, 'claimed');
+  assert.equal([first, second].filter(value => value.token).length, 1);
+  assert.deepEqual(await (await claim(f, order)).json(), { status: 'claimed', token: null });
+  const quota = await (await f.call('/v1/quota', { headers: { authorization: 'Bearer ' + issued.token } })).json();
+  assert.equal(quota.status, 'active');
+  assert.equal(quota.expires_at, issued.expires_at);
+  assert.equal((await f.db.prepare('SELECT COUNT(*) AS count FROM subscriptions').bind().first()).count, 1);
+  assert.equal((await f.db.prepare('SELECT issued_token FROM orders WHERE id = ?').bind(order.order_id).first()).issued_token, null);
+
+  const expired = await createOrder(f, 'starter');
+  await f.db.prepare('UPDATE orders SET expires_at = 0 WHERE id = ?').bind(expired.order_id).run();
+  assert.deepEqual(await (await claim(f, expired)).json(), { status: 'expired' });
+  assert.equal((await f.call('/admin/orders/fulfill', { ...request, data: { order_id: expired.order_id } })).status, 409);
+});
+
+test('Creem checkout and raw-body HMAC webhook validate amount and deduplicate receipts', async t => {
+  let sent;
+  const f = paymentFixture(t, creem, async (url, options) => {
+    assert.equal(url, 'https://api.creem.io/v1/checkouts');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.headers['x-api-key'], creem.CREEM_API_KEY);
+    assert.ok(options.signal instanceof AbortSignal);
+    sent = JSON.parse(options.body);
+    return Response.json({ checkout_url: 'https://www.creem.io/payment/prod_pro' });
+  });
+  const order = await createOrder(f, 'pro');
+  assert.equal(order.provider, 'creem');
+  assert.deepEqual(sent, { product_id: 'prod_pro', request_id: order.order_id, metadata: { biscuit_order_id: order.order_id } });
+  const object = {
+    id: 'ch_fixture', request_id: order.order_id, metadata: { biscuit_order_id: order.order_id },
+    order: { id: 'ord_fixture', product: 'prod_pro', amount: 4900, amount_paid: 4900, currency: 'CNY', status: 'paid' },
+  };
+  const raw = () => JSON.stringify({ eventType: 'checkout.completed', object }, null, 2);
+  const sign = value => createHmac('sha256', creem.CREEM_WEBHOOK_SECRET).update(value).digest('hex');
+  const webhook = (body, signature = sign(body)) => f.call('/webhooks/creem', { raw: body, headers: { 'creem-signature': signature } });
+  const tampered = await webhook(raw() + ' ', sign(raw()));
+  assert.equal(tampered.status, 401);
+  assert.equal(tampered.headers.get('access-control-allow-origin'), null);
+  assert.equal((await f.call('/webhooks/creem', { method: 'OPTIONS' })).headers.get('access-control-allow-origin'), null);
+  object.order.amount_paid = 4899;
+  assert.equal((await webhook(raw())).status, 400);
+  assert.deepEqual(await (await claim(f, order)).json(), { status: 'pending' });
+  Object.assign(object.order, { currency: 'USD', amount: 700, amount_paid: 700, fx_currency: 'CNY', fx_amount_paid: 4899 });
+  assert.equal((await webhook(raw())).status, 400);
+  object.order.fx_currency = 'EUR';
+  object.order.fx_amount_paid = 5000;
+  assert.equal((await webhook(raw())).status, 400);
+  object.order.fx_currency = 'CNY';
+  delete object.metadata;
+  for (const response of await Promise.all([webhook(raw()), webhook(raw())])) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('access-control-allow-origin'), null);
+  }
+  const claimed = await (await claim(f, order)).json();
+  assert.equal(claimed.limit_usd, 5.3);
+  assert.equal((await webhook(raw())).status, 200);
+
+  object.request_id = (await createOrder(f, 'pro')).order_id;
+  assert.equal((await webhook(raw())).status, 409);
+  assert.equal((await f.db.prepare('SELECT COUNT(*) AS count FROM subscriptions').bind().first()).count, 1);
+});
+
+test('Afdian verifies a signed query-order response before issuing and deduplicates payment', async t => {
+  let payment;
+  const notice = { data: { order: { out_trade_no: '20261230-fixture', status: 2, total_amount: '999.00' } } };
+  const f = paymentFixture(t, afdian, async (url, options) => {
+    assert.equal(url, 'https://afdian.com/api/open/query-order');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.method, 'POST');
+    const { user_id, params, ts, sign } = JSON.parse(options.body);
+    assert.equal(user_id, afdian.AFDIAN_USER_ID);
+    assert.equal(JSON.parse(params).out_trade_no, notice.data.order.out_trade_no);
+    assert.equal(sign, createHash('md5').update(afdian.AFDIAN_API_TOKEN + 'params' + params + 'ts' + ts + 'user_id' + user_id).digest('hex'));
+    return Response.json({ ec: 200, data: { list: [payment] } });
+  });
+  const order = await createOrder(f, 'starter');
+  payment = { out_trade_no: notice.data.order.out_trade_no, custom_order_id: order.order_id,
+    total_amount: '19.00', plan_id: afdian.AFDIAN_PLAN_STARTER, status: 1 };
+  const webhook = () => f.call('/webhooks/afdian', { data: notice });
+  assert.equal((await webhook()).status, 400);
+  payment.status = 2;
+  payment.total_amount = '18.99';
+  assert.equal((await webhook()).status, 400);
+  assert.deepEqual(await (await claim(f, order)).json(), { status: 'pending' });
+  payment.total_amount = '19.00';
+  for (const response of await Promise.all([webhook(), webhook()])) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('access-control-allow-origin'), null);
+    assert.deepEqual(await response.json(), { ec: 200, em: '' });
+  }
+  assert.match((await (await claim(f, order)).json()).token, /^biscuit_/);
+  assert.equal((await webhook()).status, 200);
+  assert.equal((await f.db.prepare('SELECT COUNT(*) AS count FROM subscriptions').bind().first()).count, 1);
+});
+
+test('an issuance failure rolls back the paid transition and can be retried', async t => {
+  const f = paymentFixture(t, afdian);
+  const order = await createOrder(f, 'starter');
+  await f.db.prepare("CREATE TRIGGER fail_issue BEFORE INSERT ON subscriptions BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+    .bind().run();
+  const fulfill = () => f.call('/admin/orders/fulfill', { headers: { authorization: 'Bearer ' + admin },
+    data: { order_id: order.order_id } });
+  assert.equal((await fulfill()).status, 503);
+  assert.deepEqual(await (await claim(f, order)).json(), { status: 'pending' });
+  await f.db.prepare('DROP TRIGGER fail_issue').bind().run();
+  assert.equal((await fulfill()).status, 200);
+  assert.match((await (await claim(f, order)).json()).token, /^biscuit_/);
 });

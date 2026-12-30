@@ -1,4 +1,5 @@
 import { adminAuthorized, bearer, ledger, quota, SCALE, statusOf, units } from './ledger.mjs';
+import { payments } from './payments.mjs';
 import { apiKey, defaultModels, directModel, directModelIds, openRouter, pricesFor, routeFor } from './upstreams.mjs';
 
 const modelId = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._:-]+$/;
@@ -31,19 +32,19 @@ const json = (value, status = 200, extraHeaders = {}) =>
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders },
   });
 
-function quotaCors(request, env) {
+function publicCors(request, env, method) {
   const configured = env.CORS_ORIGIN?.trim();
   const origin = request.headers.get('origin');
   let allow = '*';
   if (configured) {
     const allowed = configured.split(',').map(s => s.trim()).filter(Boolean);
-    if (!origin || !allowed.includes(origin)) return {};
+    if (!origin || !allowed.includes(origin)) return { vary: 'Origin' };
     allow = origin;
   }
   return {
     'access-control-allow-origin': allow,
-    'access-control-allow-methods': 'GET, OPTIONS',
-    'access-control-allow-headers': 'Authorization, Accept',
+    'access-control-allow-methods': method + ', OPTIONS',
+    'access-control-allow-headers': method === 'POST' ? 'Content-Type, Accept' : 'Authorization, Accept',
     ...(allow !== '*' ? { vary: 'Origin' } : {}),
   };
 }
@@ -431,8 +432,10 @@ export function createWorker(fetcher = (...args) => fetch(...args)) {
   return {
     async fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
-      const publicCorsRoute = (path === '/v1/quota' || path === '/v1/fx') && ['GET', 'OPTIONS'].includes(request.method);
-      const cors = publicCorsRoute ? quotaCors(request, env) : {};
+      const checkout = ['/v1/plans', '/v1/orders', '/v1/orders/claim'].includes(path);
+      const publicGet = ['/v1/quota', '/v1/fx'].includes(path);
+      const cors = checkout || (publicGet && ['GET', 'OPTIONS'].includes(request.method))
+        ? publicCors(request, env, path.startsWith('/v1/orders') ? 'POST' : 'GET') : {};
       try {
         const allowed = env.ALLOWED_MODELS === undefined ? defaultModels :
           [...new Set(env.ALLOWED_MODELS.split(',').map(id => id.trim()).filter(id => allowedRule.test(id)))];
@@ -440,10 +443,13 @@ export function createWorker(fetcher = (...args) => fetch(...args)) {
         const now = Date.now();
         if (path.startsWith('/admin/')) {
           if (!await adminAuthorized(request, env.ADMIN_SECRET)) fail(401, '管理员凭据无效。');
-          return await manage(request, db, path, allowed, now);
+          if (path !== '/admin/orders/fulfill') return await manage(request, db, path, allowed, now);
         }
-        if ((path === '/v1/quota' || path === '/v1/fx') && request.method === 'OPTIONS') {
+        if ((publicGet || checkout) && request.method === 'OPTIONS') {
           return new Response(null, { status: 204, headers: { 'cache-control': 'no-store', ...cors } });
+        }
+        if (checkout || ['/admin/orders/fulfill', '/webhooks/afdian', '/webhooks/creem'].includes(path)) {
+          return await payments(request, path, env, db, fetcher, { json, fail, readObject, readJson, cors, now });
         }
         if (path === '/v1/fx' && request.method === 'GET') {
           const data = await loadFx();

@@ -45,6 +45,47 @@ curl --fail-with-body https://api.feiyuz123.com/admin/tokens \
 
 网页版使用 `GET /v1/quota`。通过 `CORS_ORIGIN` 设置允许的网页源，多个源用逗号分隔。留空时，额度接口允许跨域查询。管理接口保持非跨域。
 
+## 在线支付
+
+套餐价格为 Starter ¥19 / $2.00、Pro ¥49 / $5.30、Max ¥99 / $11.00，均在签发后 30 天到期。从 `gateway/` 应用 `migrations/0002_orders.sql` 后再部署。
+
+```sh
+npx wrangler d1 migrations apply DB --remote
+```
+
+在 Wrangler 提示中逐项输入凭据和已启用套餐的 ID。未配置的套餐不接受在线订单。两个渠道都配置时，结账优先使用爱发电。
+
+**爱发电**。创建三个对应价格的方案，填写创作者用户 ID、API Token、方案 ID。将爱发电的订单 Webhook 指向 `https://api.feiyuz123.com/webhooks/afdian`。Worker 会用签名后的官方查询核对付款状态、金额和订单留言。发布前用真实的轻量档小额订单确认 checkout 链接携带的订单 ID 出现在查询结果的 `remark` 或 `custom_order_id` 中。 [爱发电开发者文档](https://guide.afdian.com/creator/developer)
+
+```sh
+npx wrangler secret put AFDIAN_USER_ID
+npx wrangler secret put AFDIAN_API_TOKEN
+npx wrangler secret put AFDIAN_PLAN_STARTER
+npx wrangler secret put AFDIAN_PLAN_PRO
+npx wrangler secret put AFDIAN_PLAN_MAX
+```
+
+**Creem**。创建单次付费商品，填写 API Key、Webhook 签名密钥和商品 ID。Webhook 指向 `https://api.feiyuz123.com/webhooks/creem`，订阅 `checkout.completed`。Creem 商品定价使用 USD 或 EUR。客户以人民币结算时，网关使用签名事件中的 `fx_currency: CNY` 和 `fx_amount_paid`，以人民币分核对实际付款。发布前验证该账号的结账页能以 CNY 结算，并且签名事件中的实付金额达到所选档位价格。 [Creem 商品 API](https://docs.creem.io/api-reference/endpoint/create-product) · [Creem Webhooks](https://docs.creem.io/code/webhooks)
+
+```sh
+npx wrangler secret put CREEM_API_KEY
+npx wrangler secret put CREEM_WEBHOOK_SECRET
+npx wrangler secret put CREEM_PRODUCT_STARTER
+npx wrangler secret put CREEM_PRODUCT_PRO
+npx wrangler secret put CREEM_PRODUCT_MAX
+```
+
+设置生产 `ADMIN_SECRET`（如果已有则沿用）和至少一个上游密钥后执行 `npx wrangler deploy`。确认 `https://api.feiyuz123.com/v1/plans` 的 `checkout_enabled` 与各档位的 `checkout_available` 符合预期。桌面与网页都会在各自窗口轮询原订单，付款后自动领取兑换码。请在下单后两小时内付款并领取。兑换码只由领取接口返回一次，领取后会清除订单行中的明文。
+
+手工核实已收款时，用订单 ID 调用管理员接口。支付流水号可省略。客户端可继续轮询并领取同一订单。
+
+```sh
+curl --fail-with-body https://api.feiyuz123.com/admin/orders/fulfill \
+  -H "Authorization: Bearer ${ADMIN_SECRET:?set ADMIN_SECRET}" \
+  -H 'Content-Type: application/json' \
+  -d '{"order_id":"替换为订单 UUID","external_order_id":"替换为支付流水号"}'
+```
+
 ## 额度结算
 
 网关根据输入和输出上限原子预留额度。余额不足返回 402，同一 Token 有生成请求在途时返回 429，明确的上游 HTTP 拒绝释放预留。网关出站使用手动重定向模式，拒绝上游 3xx，返回 UTF-8 JSON。

@@ -2,7 +2,8 @@
 (() => {
   "use strict";
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const FX_ENDPOINT = "https://api.feiyuz123.com/v1/fx";
+  const PASS_API = "https://api.feiyuz123.com/v1";
+  const FX_ENDPOINT = PASS_API + "/fx";
   let usdCny = 6.68;
   let fxDate = "";
   let fxLive = false;
@@ -167,7 +168,7 @@
     const cmdEl = document.getElementById("linux-cmd");
     const copyCmd = document.getElementById("copy-cmd");
     const BASE_CMD = "curl -fsSL https://raw.githubusercontent.com/feiyuzeng2006/Biscuit/main/get.sh | bash";
-    const MIRROR_CMD = "BISCUIT_UPDATE_MIRROR=gh-proxy curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/feiyuzeng2006/Biscuit/main/get.sh | bash";
+    const MIRROR_CMD = "curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/feiyuzeng2006/Biscuit/main/get.sh | BISCUIT_UPDATE_MIRROR=gh-proxy bash";
     mirrorChk?.addEventListener("change", () => {
       if (cmdEl) cmdEl.textContent = mirrorChk.checked ? MIRROR_CMD : BASE_CMD;
     });
@@ -181,6 +182,24 @@
     document.querySelectorAll("[data-copy-text]").forEach((btn) => {
       btn.addEventListener("click", () => copyText(btn, btn.dataset.copyText || ""));
     });
+    const mirror = "https://dl.feiyuz123.com";
+    fetch(mirror + "/latest/manifest.json", {
+      credentials: "omit", redirect: "error", signal: AbortSignal.timeout(4500),
+    }).then(res => res.ok ? quotaData(res) : null).then(manifest => {
+      if (!manifest || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(manifest.version) ||
+          !Array.isArray(manifest.assets)) return;
+      const versionPath = mirror + "/v" + manifest.version + "/";
+      document.querySelectorAll("[data-download]").forEach(link => {
+        const asset = manifest.assets.find(item => typeof item?.filename === "string" &&
+          /^[A-Za-z0-9_.() -]{1,200}$/.test(item.filename) && !item.filename.includes("..") &&
+          item.filename.toLowerCase().endsWith("." + link.dataset.download) &&
+          /^[a-f0-9]{64}$/.test(item.sha256) && Number.isSafeInteger(item.size) && item.size > 0);
+        if (asset) {
+          link.href = versionPath + encodeURIComponent(asset.filename);
+          link.title = "通过 dl.feiyuz123.com 下载 " + asset.filename;
+        }
+      });
+    }).catch(() => {});
   }
 
   // Pass page: 3D White / Blue / Black-Gold card + synced transparent ledger + hardened /v1/quota
@@ -192,6 +211,15 @@
   const rows = Array.from(document.querySelectorAll(".plan-row"));
 
   if (stage) {
+    const checkout = document.getElementById("pass-checkout");
+    const buy = document.getElementById("pass-buy");
+    const payLink = document.getElementById("pass-pay-link");
+    const cancel = document.getElementById("pass-cancel");
+    const checkoutStatus = document.getElementById("pass-checkout-status");
+    const reveal = document.getElementById("pass-reveal");
+    const revealCard = document.getElementById("pass-reveal-card");
+    const copy = document.getElementById("pass-copy");
+    let offer, task, revealToken;
     let enterTimer = 0;
     function finishEnter() {
       if (enterTimer) { clearTimeout(enterTimer); enterTimer = 0; }
@@ -201,17 +229,12 @@
       if (enterTimer) clearTimeout(enterTimer);
       enterTimer = setTimeout(finishEnter, 1450);
     }
-    flipper?.addEventListener("animationend", (e) => {
-      if (e.animationName === "card-turn-in") {
-        // Let the sweep finish cleanly, or release flipper lock right away after turn-in
-        if (enterTimer) clearTimeout(enterTimer);
-        enterTimer = setTimeout(finishEnter, 480);
-      }
-    });
+    flipper?.addEventListener("animationend", (e) => { if (e.animationName === "card-turn-in") finishEnter(); });
     if (frame?.classList.contains("is-entering")) armEnterCleanup();
 
     function replayCard() {
       stage.dataset.flipped = "false";
+      stage.setAttribute("aria-pressed", "false");
       finishEnter();
       void frame?.offsetWidth;
       frame?.classList.add("is-entering");
@@ -253,6 +276,141 @@
         `¥${serviceCny.toFixed(2)}（${servicePct.toFixed(1)}%）`;
       document.getElementById("ledger-unit").textContent = `¥${(plan.cny / plan.usd).toFixed(2)} / USD`;
       if (animateCard) replayCard();
+      updateBuy();
+    }
+
+    async function checkoutRequest(path, body, signal) {
+      const res = await fetch(PASS_API + path, {
+        method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined,
+        headers: body ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" },
+        redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(14_000)]) : AbortSignal.timeout(6500),
+      });
+      if (!res.ok) {
+        await res.body?.cancel();
+        throw new Error("暂时无法连接 Biscuit 支付网关。");
+      }
+      return quotaData(res);
+    }
+
+    function updateBuy() {
+      if (!checkout || !buy) return;
+      checkout.hidden = offer?.checkout_enabled !== true;
+      const available = offer?.plans?.some(plan => plan.plan_key === activePlanKey && plan.checkout_available !== false);
+      buy.disabled = !!task || !available;
+      if (!task && offer?.checkout_enabled) {
+        checkoutStatus.textContent = available ? "" : "此套餐尚未开通在线支付。";
+      }
+    }
+
+    function endCheckout(message = "") {
+      if (task) {
+        task.controller.abort();
+        clearTimeout(task.timer);
+        task = undefined;
+      }
+      cancel.hidden = true;
+      payLink.hidden = true;
+      payLink.removeAttribute("href");
+      updateBuy();
+      if (message) checkoutStatus.textContent = message;
+    }
+
+    function showPass(planKey, amount, token) {
+      const plan = PLANS[planKey];
+      const card = stage.cloneNode(true);
+      for (const element of [card, ...card.querySelectorAll("[id]")]) element.removeAttribute("id");
+      card.dataset.tier = planKey;
+      card.dataset.flipped = "false";
+      card.setAttribute("aria-pressed", "false");
+      card.querySelector(".card-tilt").removeAttribute("style");
+      card.removeAttribute("style");
+      card.querySelector(".pass-tier").textContent = plan.tier;
+      card.querySelector(".pass-quota").textContent = "$" + amount.toFixed(2);
+      card.querySelector(".pass-sub").textContent = `¥${plan.cny} · 30d`;
+      const turn = card.querySelector(".card-flipper");
+      const finish = () => revealCard.classList.remove("is-entering");
+      const flip = () => {
+        finish();
+        void turn.offsetWidth;
+        const flipped = card.dataset.flipped !== "true";
+        card.dataset.flipped = String(flipped);
+        card.setAttribute("aria-pressed", String(flipped));
+      };
+      turn.addEventListener("animationend", event => { if (event.animationName === "card-turn-in") finish(); });
+      card.addEventListener("click", flip);
+      card.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); flip(); }
+      });
+      revealToken = token;
+      copy.textContent = "复制备份兑换码";
+      revealCard.replaceChildren(card);
+      revealCard.classList.add("is-entering");
+      reveal.showModal();
+    }
+
+    if (buy) {
+      checkoutRequest("/plans").then(data => {
+        if (Array.isArray(data?.plans)) { offer = data; updateBuy(); }
+      }).catch(() => {});
+      cancel.addEventListener("click", () => endCheckout());
+      window.addEventListener("pagehide", () => endCheckout());
+      copy.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(revealToken); copy.textContent = "已复制"; }
+        catch { copy.textContent = "复制失败，请重试"; }
+      });
+      document.getElementById("pass-start").addEventListener("click", () => reveal.close());
+      reveal.addEventListener("close", () => { revealToken = undefined; revealCard.replaceChildren(); });
+      buy.addEventListener("click", async () => {
+        if (task || buy.disabled) return;
+        const planKey = activePlanKey;
+        const popup = window.open("", "_blank");
+        if (popup) popup.opener = null;
+        const controller = new AbortController();
+        const current = { controller, timer: 0 };
+        task = current;
+        updateBuy();
+        cancel.hidden = false;
+        checkoutStatus.textContent = "正在打开付款页面…";
+        try {
+          const order = await checkoutRequest("/orders", { plan_key: planKey }, controller.signal);
+          if (controller.signal.aborted) { popup?.close(); return; }
+          const url = new URL(order.checkout_url);
+          const allowed = order.provider === "afdian" ? ["afdian.com"] :
+            order.provider === "creem" ? ["creem.io", "www.creem.io", "checkout.creem.io"] : [];
+          const expires = Date.parse(order.expires_at);
+          if (url.protocol !== "https:" || url.username || url.password || url.port ||
+              !allowed.includes(url.hostname) || !/^[a-f0-9-]{36}$/.test(order.order_id) ||
+              !/^[a-f0-9]{64}$/.test(order.claim_secret) || !Number.isFinite(expires) ||
+              decodeURIComponent(url.href).includes(order.claim_secret)) throw new Error();
+          if (popup && !popup.closed) popup.location.replace(url.href);
+          else { payLink.href = url.href; payLink.hidden = false; }
+          checkoutStatus.textContent = "等待付款确认…";
+          const poll = async () => {
+            let result;
+            try {
+              result = await checkoutRequest("/orders/claim", {
+                order_id: order.order_id, claim_secret: order.claim_secret,
+              }, controller.signal);
+            } catch { /* Check again after a transient failure. */ }
+            if (controller.signal.aborted) return;
+            if (result?.status === "claimed") {
+              if (!result.token) return endCheckout("此订单的兑换码已领取。");
+              if (!/^biscuit_[a-f0-9]{64}$/.test(result.token)) return endCheckout("兑换码格式不正确，请联系管理员。");
+              endCheckout();
+              showPass(planKey, Number.isFinite(result.limit_usd) ? result.limit_usd : PLANS[planKey].usd, result.token);
+              return;
+            }
+            if (result?.status === "expired" || Date.now() >= expires) return endCheckout("付款订单已过期，请重新发起订阅。");
+            checkoutStatus.textContent = result?.status === "pending" ? "等待付款确认…" : "正在重试确认付款…";
+            current.timer = setTimeout(poll, 3000);
+          };
+          current.timer = setTimeout(poll, 3000);
+        } catch {
+          popup?.close();
+          if (!controller.signal.aborted) endCheckout("暂时无法打开付款页面，请稍后重试。");
+        }
+      });
     }
 
     // Fetch real-time USD/CNY rate via our gateway (no proxy needed in mainland China)
@@ -281,6 +439,7 @@
       }
       const next = stage.dataset.flipped !== "true";
       stage.dataset.flipped = String(next);
+      stage.setAttribute("aria-pressed", String(next));
     }
 
     cardTierBtns.forEach((b) => b.addEventListener("click", () => selectPlan(b.dataset.cardTier, true)));

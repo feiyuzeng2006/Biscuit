@@ -376,6 +376,120 @@ class AccountTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(chatgpt.AccountError):
                 subscriptions.gateway_url(value)
 
+    def test_gateway_checkout_protocol_and_automatic_activation(self):
+        token = "biscuit_" + "a" * 64
+        secret = "b" * 64
+        order_id = "2fd6d13a-2033-4431-9030-46b9af4cb464"
+        expires = "2099-01-01T00:00:00Z"
+        plan = dict(plan_key="pro", plan_name="主力档 · Pro", cny=49, limit_usd=5.3, days=30)
+        plans = [
+            dict(plan, plan_key="starter", plan_name="Starter", cny=19, limit_usd=2),
+            plan,
+            dict(plan, plan_key="max", plan_name="Max", cny=99, limit_usd=11),
+        ]
+        claims = iter([
+            {"status": "pending"},
+            dict(status="claimed", token=token, plan_key="pro", plan=plan["plan_name"],
+                 limit_usd=5.3, expires_at=expires),
+            {"status": "claimed", "token": None},
+        ])
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def respond(self, result):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(result).encode())
+
+            def do_GET(self):
+                calls.append((self.path, self.headers.get("Authorization"), None))
+                if self.path == "/v1/plans":
+                    self.respond(dict(plans=plans, checkout_enabled=True, provider="afdian"))
+                elif self.path == "/v1/quota":
+                    self.respond(dict(plan=plan["plan_name"], status="active", limit_usd=5.3,
+                                      used_usd=0, remaining_usd=5.3, expires_at=expires))
+                elif self.path == "/v1/models":
+                    self.respond({"data": [{"id": "deepseek/first"}, {"id": "deepseek/second"}]})
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path, self.headers.get("Authorization"), body))
+                if self.path == "/v1/orders":
+                    self.respond(dict(plan, order_id=order_id, claim_secret=secret, provider="afdian",
+                                      checkout_url="https://afdian.com/order/create?remark=" + order_id,
+                                      expires_at=expires))
+                elif self.path == "/v1/orders/claim":
+                    self.respond(next(claims))
+                elif self.path == "/redirect/v1/orders/claim":
+                    self.send_response(307)
+                    self.send_header("Location", "/v1/orders/claim")
+                    self.end_headers()
+                elif self.path == "/large/v1/orders":
+                    self.respond({"diagnostic": secret * 600})
+                else:
+                    self.send_error(404)
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+            worker = threading.Thread(target=http.serve_forever, daemon=True)
+            worker.start()
+            self.addCleanup(worker.join, 5)
+            try:
+                base = f"http://127.0.0.1:{http.server_port}"
+                for endpoint, args in [
+                    (subscriptions.gateway_order_claim, (base + "/redirect", order_id, secret)),
+                    (subscriptions.gateway_order_create, (base + "/large", "pro")),
+                    (subscriptions.gateway_order_claim, (base + "/" + secret, order_id, secret)),
+                    (subscriptions.gateway_plans, ("http://example.invalid/v1",)),
+                ]:
+                    with self.assertRaises(chatgpt.AccountError) as failure:
+                        endpoint(*args)
+                    self.assertNotIn(secret, str(failure.exception))
+                self.assertEqual([path for path, _, _ in calls], ["/redirect/v1/orders/claim", "/large/v1/orders"])
+                calls.clear()
+
+                proto = io.StringIO()
+                agent = Feiyu(self.workspace)
+                server = serve.Server(agent, self.workspace, None, serve.Protocol(proto), trusted=True)
+                connection = server.connections
+                def checkout(action, **fields):
+                    if action != "gateway_plans":
+                        connection.checkout.acquire()
+                    connection.fetch_checkout(dict(action=action, base_url=base, **fields))
+                    if not server.inbox.empty():
+                        op, args = server.inbox.get_nowait()
+                        self.assertEqual(op, "subscription_claim")
+                        connection.activate_claim(*json.loads(args))
+                    return json.loads(proto.getvalue().splitlines()[-1])
+
+                self.assertTrue(checkout("gateway_plans")["checkout_enabled"])
+                order = checkout("gateway_order_create", plan_key="pro")
+                self.assertEqual(order["claim_secret"], secret)
+                self.assertNotIn(secret, order["checkout_url"])
+                credentials = dict(order_id=order_id, claim_secret=secret)
+                self.assertEqual(checkout("gateway_order_claim", **credentials)["status"], "pending")
+                claimed = checkout("gateway_order_claim", **credentials)
+                self.assertEqual(claimed["active"], agent.name)
+                self.assertEqual(claimed["token"], token)
+                self.assertEqual(claimed["quota"]["limit_usd"], 5.3)
+                self.assertEqual([row["id"] for row in claimed["models"]], ["deepseek/first", "deepseek/second"])
+                self.assertEqual(keys.load()[agent.name]["key"], token)
+                self.assertEqual(agent.backend.model, "deepseek/first")
+                self.assertIsNone(checkout("gateway_order_claim", **credentials)["token"])
+                self.assertTrue(all(secret not in path and token not in path for path, _, _ in calls))
+                self.assertEqual([auth for _, auth, _ in calls],
+                                 [None, None, None, None, f"Bearer {token}", f"Bearer {token}", None])
+                self.assertEqual(calls[1][2], {"plan_key": "pro"})
+                self.assertEqual(calls[2][2], credentials)
+                agent.backend.client.close()
+            finally:
+                http.shutdown()
+
     def test_go_catalog_accepts_only_chat_models_with_tools_and_no_credentials(self):
         payload = {"data": [
             dict(id="missing-tools", type="chat"),

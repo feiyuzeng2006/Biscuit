@@ -196,8 +196,63 @@ const usd = new Intl.NumberFormat('zh-CN', {
   style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 9,
 });
 const quotaStatus = { active: '有效', expired: '已到期', revoked: '已吊销', exhausted: '额度已用完' };
+const passTiers = [
+  { plan_key: 'starter', cny: 19, limit_usd: 2, days: 30 },
+  { plan_key: 'pro', cny: 49, limit_usd: 5.3, days: 30 },
+  { plan_key: 'max', cny: 99, limit_usd: 11, days: 30 },
+];
+const tierTitle = key => key[0].toUpperCase() + key.slice(1);
 
-function Gateway({ api, models, run, locked, close, onProblem }) {
+function PassReveal({ pass, dismiss, start }) {
+  const dialog = useRef(null);
+  const flipper = useRef(null);
+  const [copied, setCopied] = useState('');
+  const [flipped, setFlipped] = useState(false);
+  const tier = passTiers.find(row => row.plan_key === pass.plan_key);
+  const amount = '$' + pass.limit_usd.toFixed(2);
+  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+
+  function flip() {
+    // Release the entrance animation before the transition, even on an early first click.
+    flipper.current.classList.remove('is-entering');
+    void flipper.current.offsetWidth;
+    setFlipped(value => !value);
+  }
+
+  return <dialog ref={dialog} className="pass-reveal" aria-label="Biscuit Pass 已领取"
+    onClose={dismiss} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}>
+    <button type="button" className="pass-card" data-tier={tier?.plan_key ?? 'starter'}
+      aria-description="点击翻转卡片" aria-pressed={flipped} onClick={flip}>
+      <span ref={flipper} className="pass-card__turn is-entering" data-flipped={flipped}
+        onAnimationEnd={event => {
+          if (event.animationName === 'pass-card-reveal') flipper.current.classList.remove('is-entering');
+        }}>
+        <span className="pass-card__face">
+          <span className="pass-card__dog pass-card__watermark"/>
+          <span className="pass-card__head">
+            <span className="pass-card__brand"><span className="pass-card__dog"/>Biscuit Pass</span>
+            <span className="pass-card__tier">{tier?.plan_key.toUpperCase() ?? 'PASS'}</span>
+          </span>
+          <span className="pass-card__balance">
+            <span>{amount}</span>
+            {tier && <span>¥{pass.cny ?? tier.cny} · {pass.days ?? tier.days}d</span>}
+          </span>
+          <span className="pass-card__models">DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok</span>
+        </span>
+        <span className="pass-card__face pass-card__back"><span className="pass-card__dog"/></span>
+      </span>
+    </button>
+    <div className="pass-reveal__actions">
+      <button type="button" className="act" onClick={async () => {
+        try { await navigator.clipboard.writeText(pass.token); setCopied('已复制'); }
+        catch { setCopied('复制失败，请重试'); }
+      }}>{copied || '复制备份兑换码'}</button>
+      <button type="button" className="primary" onClick={start}>开始使用</button>
+    </div>
+  </dialog>;
+}
+
+function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
   const saved = models.filter(row => row.plan === 'biscuit-gateway');
   const [base, setBase] = useState(lastGateway);
   const [source, setSource] = useState(null);
@@ -205,6 +260,11 @@ function Gateway({ api, models, run, locked, close, onProblem }) {
   const [activated, setActivated] = useState(false);
   const [reply, setReply] = useState(null);
   const [filter, setFilter] = useState('');
+  const [offer, setOffer] = useState(null);
+  const [tier, setTier] = useState('pro');
+  const [checkoutStatus, setCheckoutStatus] = useState('');
+  const [reveal, setReveal] = useState(null);
+  const checkout = useRef(null);
   const savedSource = source === null
     ? saved.find(row => row.base_url === base && row.using) || saved.find(row => row.base_url === base)
       || saved.find(row => row.using) || saved[0] || null
@@ -216,8 +276,123 @@ function Gateway({ api, models, run, locked, close, onProblem }) {
   const visibleModels = reply?.models?.length
     ? (query ? reply.models.filter(m => m.id.toLowerCase().includes(query) || m.label.toLowerCase().includes(query)) : reply.models)
     : [];
+  const checkoutBase = (savedSource?.base_url || base).trim();
+  const offerCurrent = offer?.input === checkoutBase ? offer : null;
+  const checkoutEnabled = offerCurrent?.checkout_enabled;
+  const tiers = offerCurrent?.plans || passTiers;
+
+  useEffect(() => {
+    if (!trusted || !checkoutBase) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      api.request('subscription', { action: 'gateway_plans', base_url: checkoutBase }, controller.signal)
+        .then(result => {
+          if (controller.signal.aborted) return;
+          setOffer(result.error ? { input: checkoutBase } : { ...result, input: checkoutBase });
+          if (result.checkout_enabled) {
+            setTier(current => result.plans.find(plan => plan.plan_key === current && plan.checkout_available)?.plan_key ??
+              result.plans.find(plan => plan.checkout_available)?.plan_key ?? current);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setOffer({ input: checkoutBase });
+        });
+    }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [api, checkoutBase, trusted]);
+
+  useEffect(() => () => {
+    if (checkout.current) {
+      clearTimeout(checkout.current.timer);
+      checkout.current.controller.abort();
+    }
+  }, []);
+
+  function stopCheckout() {
+    const task = checkout.current;
+    if (!task) return;
+    checkout.current = null;
+    clearTimeout(task.timer);
+    task.controller.abort();
+    setCheckoutStatus('');
+  }
+
+  async function beginCheckout() {
+    if (checkout.current) return;
+    onProblem('');
+    if (!checkoutEnabled) {
+      await openExternal(api, passSiteUrl).catch(() => onProblem('无法打开 Biscuit Pass 页面。'));
+      return;
+    }
+    const controller = new AbortController();
+    const task = { controller, timer: 0 };
+    checkout.current = task;
+    setCheckoutStatus('正在打开付款页面…');
+    const request = (action, data) => api.request('subscription', { action, ...data }, controller.signal);
+    try {
+      const order = await request('gateway_order_create', { base_url: checkoutBase, plan_key: tier });
+      if (controller.signal.aborted) return;
+      if (order.error) {
+        onProblem(order.error);
+        stopCheckout();
+        return;
+      }
+      await openExternal(api, order.checkout_url);
+      if (controller.signal.aborted) return;
+      setCheckoutStatus('等待付款确认…');
+      const poll = async () => {
+        let result;
+        try {
+          result = await request('gateway_order_claim', { base_url: order.base_url,
+            order_id: order.order_id, claim_secret: order.claim_secret });
+        } catch { /* Retry transient request failures until expiration. */ }
+        if (controller.signal.aborted) return;
+        if (result?.status === 'claimed') {
+          stopCheckout();
+          if (!result.token) return onProblem('此订单的兑换码已领取。');
+          if (result.active) {
+            setSource(result.active);
+            setActivated(true);
+            setReply(result);
+            setBase(result.base_url);
+            if (token.current) token.current.value = '';
+            try { localStorage.setItem(gatewayPreference, result.base_url); } catch { /* Session only. */ }
+          }
+          if (result.activation_error) onProblem(result.activation_error);
+          setReveal({ ...order, ...result });
+          return;
+        }
+        if (result?.status === 'expired' || Date.now() > Date.parse(order.expires_at)) {
+          stopCheckout();
+          onProblem('付款订单已过期，请重新发起订阅。');
+          return;
+        }
+        setCheckoutStatus(result?.status === 'pending' ? '等待付款确认…' : '正在重试确认付款…');
+        task.timer = setTimeout(poll, 3000);
+      };
+      task.timer = setTimeout(poll, 3000);
+    } catch {
+      if (!controller.signal.aborted) {
+        stopCheckout();
+        onProblem('无法打开付款页面，请重试。');
+      }
+    }
+  }
 
   return <>
+    <div className="pass-checkout">
+      <div className="pass-checkout__tiers" role="group" aria-label="Biscuit Pass 套餐">
+        {tiers.map(plan => <button type="button" key={plan.plan_key} aria-pressed={tier === plan.plan_key}
+          disabled={locked || !!checkoutStatus || (checkoutEnabled && !plan.checkout_available)}
+          onClick={() => setTier(plan.plan_key)}>{tierTitle(plan.plan_key)} ¥{plan.cny}</button>)}
+      </div>
+      {checkoutStatus ? <div className="pass-checkout__waiting">
+        <span role="status">{checkoutStatus}</span>
+        <button type="button" className="act" onClick={stopCheckout}>取消</button>
+      </div> : <button type="button" className="act pass-checkout__start"
+        disabled={locked || !offerCurrent || (checkoutEnabled && !tiers.some(plan => plan.plan_key === tier && plan.checkout_available))}
+        onClick={beginCheckout}>立即订阅<ArrowUpRight size={14}/></button>}
+    </div>
     <form className="plan-form" onSubmit={async event => {
       event.preventDefault();
       clear();
@@ -274,11 +449,17 @@ function Gateway({ api, models, run, locked, close, onProblem }) {
             row.model === model.id && row.using);
           return <button className="catalog-model" disabled={locked} type="button" key={model.id}
             aria-pressed={active} onClick={async () => {
-              const result = await run('gateway_activate', { ...fields(), model: model.id });
+              const connection = fields();
+              const result = await run('gateway_activate', { ...connection, model: model.id });
               if (result?.active) {
                 setSource(result.active);
                 if (token.current) token.current.value = '';
                 setActivated(true);
+                if (result.reveal && connection.key) {
+                  const plan = passTiers.find(row => quota.plan.toLowerCase().includes(row.plan_key) ||
+                    row.limit_usd === quota.limit_usd);
+                  setReveal({ token: connection.key, plan_key: plan?.plan_key, limit_usd: quota.limit_usd, active: result.active });
+                }
               }
             }}>
             <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}
@@ -294,6 +475,10 @@ function Gateway({ api, models, run, locked, close, onProblem }) {
       </div>
     </> : quota?.status === 'active' && <p>此订阅当前没有可用模型。</p>}
     {activated && <button type="button" className="act gateway-return" onClick={close}>回到对话 <kbd>Esc</kbd></button>}
+    {reveal && <PassReveal pass={reveal} dismiss={() => setReveal(null)} start={() => {
+      setReveal(null);
+      if (reveal.active) close();
+    }}/>}
   </>;
 }
 
@@ -414,7 +599,7 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
                 <PlanForm plans={data.plans} save={fields => run('save', fields)} locked={locked}
                   run={run} catalogs={catalogs} clear={() => setProblem('')}/> :
                 trusted && !active && <button className="act" onClick={() => run('list')}>重新读取套餐</button>)}
-              {source === 'gateway' && <Gateway {...{ api, models, run, locked }} close={api.closeSettings} onProblem={setProblem}/>}
+              {source === 'gateway' && <Gateway {...{ api, models, run, locked, trusted }} close={api.closeSettings} onProblem={setProblem}/>}
               {source === 'custom' && trusted && <ModelEditor api={api} name="" locked={locked}/>}
             </div>
           </section>

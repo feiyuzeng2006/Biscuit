@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <title>Terms of Service &amp; Refund Policy · Biscuit</title>
+  <meta name="description" content="Terms of Service and Refund Policy for Biscuit and Biscuit Pass." />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="site.css" />
+</head>
+<body data-page="legal">
+  <a class="skip-link" href="#content">Skip to content</a>
+
+  <div class="site-shell blog-site">
+    <header class="site-bar">
+      <a class="brand" href="./" aria-label="Biscuit">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Biscuit</span>
+      </a>
+      <nav class="site-tools" data-fluid="x" data-fluid-items=".site-tool" aria-label="Navigation">
+        <a class="site-tool site-tool--text" href="./">Download</a>
+        <a class="site-tool site-tool--text" href="pass.html">Biscuit Pass</a>
+        <a class="site-tool site-tool--text is-current" href="terms.html" aria-current="page">Terms</a>
+        <a class="site-tool site-tool--text" href="privacy.html">Privacy</a>
+        <button type="button" id="theme-toggle" class="site-tool theme-toggle" aria-label="Toggle theme" title="Toggle theme" aria-pressed="false">
+          <svg class="theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.85 9.1A5.95 5.95 0 0 1 6.9 2.15a5.94 5.94 0 1 0 6.95 6.95Z"/>
+          </svg>
+          <svg class="theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.65"/>
+            <path d="M8 1.35v1.35m0 10.6v1.35M1.35 8H2.7m10.6 0h1.35M3.3 3.3l.95.95m7.5 7.5.95.95m0-9.4-.95.95m-7.5 7.5-.95.95"/>
+          </svg>
+        </button>
+      </nav>
+    </header>
+
+    <main id="content">
+      <header class="hero">
+        <span class="hero-ver mono">Last updated · 2026-12-30</span>
+        <h1 class="hero-title">Terms of Service &amp; Refund Policy</h1>
+        <p class="hero-lead">服务条款与退款说明 — Applies to Biscuit Desktop and Biscuit Pass.</p>
+      </header>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>1. Service Description / 服务说明</h2>
+        </div>
+        <p>
+          <strong>Biscuit</strong> is a free, open-source (MIT) local desktop coding workbench that supports bring-your-own API keys (BYOK) at no cost.
+          <strong>Biscuit Pass</strong> is an optional, prepaid 30-day multi-model API quota pass operated by Feiyu, granting unified access to supported third-party AI coding models (including DeepSeek, Kimi, Z.ai GLM, Qwen, MiniMax, and xAI Grok) up to a clearly stated USD usage quota.
+        </p>
+        <p>
+          Biscuit 客户端开源免费，永远支持自带 Key。Biscuit Pass 是可选的 30 天预付费模型额度通行证，一次性购买、无自动续费，在明确标示的美元额度内按实际调用结算。
+        </p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>2. Billing &amp; Usage / 计费与额度</h2>
+        </div>
+        <ol class="principles">
+          <li><strong>One-time prepaid passes.</strong> Each pass (Starter $2.00 quota, Pro $5.30 quota, Max $11.00 quota) is valid for 30 days from issuance with no automatic recurring charges. Access pauses when the USD quota reaches $0 or the 30-day window expires.</li>
+          <li><strong>Transparent metering.</strong> Usage is deducted in USD based on upstream model token pricing or upstream reported <code>usage.cost</code>. Payments and tax invoicing are processed by our Merchant of Record (Creem).</li>
+          <li><strong>Lost tokens.</strong> Pass tokens are stored only as SHA-256 hashes on the server. If you lose your token, contact support with your payment order ID to revoke the old token and reissue a new token carrying your exact remaining balance and expiry date.</li>
+        </ol>
+      </section>
+
+      <section class="section" id="refund">
+        <div class="section-head">
+          <h2>3. Refund Policy / 退款政策</h2>
+        </div>
+        <p>
+          You may request a <strong>full refund within 24 hours of purchase</strong> if your pass has used less than <strong>$0.05 USD</strong> of model quota. If a verified service outage or billing error prevents you from using your pass, please contact us with your order ID for a prompt resolution or refund.
+        </p>
+        <p>
+          购买后 24 小时内且已用额度低于 $0.05 时，可申请全额退款。如因网关故障或计费异常导致无法正常使用，请附支付订单号联系邮箱处理。
+        </p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>4. Acceptable Use / 合理使用</h2>
+        </div>
+        <p>
+          Biscuit Pass is intended for personal software development and engineering workflows. Automated scraping, credential resale, abuse of rate limits, or illegal activity may result in token revocation.
+        </p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>5. Contact / 联系方式</h2>
+        </div>
+        <p>
+          For billing, refunds, token reissue, or technical support, email <a class="inline-link" href="mailto:feiyuceng06@gmail.com">feiyuceng06@gmail.com</a>.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <script src="site.js" defer></script>
+</body>
+</html>

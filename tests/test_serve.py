@@ -942,7 +942,7 @@ class TestKeys(unittest.TestCase):
 
     def add(self, box, **over):
         row = {"name": "甲", "model": "x/y", "base_url": "https://a/v1",
-               "key": "sk-绝密", "vision": True, "price": ["0.1", "1", "2"]}
+               "key": "sk-secret-fixture", "vision": True, "price": ["0.1", "1", "2"]}
         row.update(over)
         box.key_write(row)
 
@@ -961,14 +961,14 @@ class TestKeys(unittest.TestCase):
         self.add(box)
         box.push_models()
         box.push_settings = serve.Server.push_settings          # 真跑一遍设置那条
-        self.assertNotIn("sk-绝密", self.out.getvalue())
+        self.assertNotIn("sk-secret-fixture", self.out.getvalue())
         self.assertNotIn("key", {k for r in self.rows() for k in r})
 
     def test_key_留空就是不动原来那条(self):
         box = self.box()
         self.add(box)
         self.add(box, key="", model="x/y2")
-        self.assertEqual(keys.load()["甲"]["key"], "sk-绝密")
+        self.assertEqual(keys.load()["甲"]["key"], "sk-secret-fixture")
         self.assertEqual(keys.load()["甲"]["model"], "x/y2")
 
     def test_没带的字段不动_带了空才清(self):

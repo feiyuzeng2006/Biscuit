@@ -379,7 +379,7 @@ code, pre, kbd, .mono {
   opacity: 0;
 }
 .pass-showcase.is-entering .card-sweep {
-  animation: light-sweep 920ms var(--ease) 460ms both;
+  animation: light-sweep 650ms var(--ease) 280ms both;
 }
 @keyframes light-sweep {
   0%   { opacity: 0; transform: translateX(-65%); }
@@ -473,6 +473,23 @@ code, pre, kbd, .mono {
   transform: translate3d(var(--tx, 0px), var(--ty, 0px), 0);
   transition: transform 280ms var(--ease);
 }
+.ledger-checkout:not([hidden]), .pass-reveal-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.ledger-checkout { margin-top: 16px; font-size: 13px; color: var(--soft); }
+.pass-reveal {
+  width: min(460px, calc(100% - 32px)); margin: auto; padding: 0; overflow: visible;
+  background: transparent; border: 0; color: var(--text);
+}
+.pass-reveal::backdrop { background: rgb(14 15 19 / 65%); }
+.pass-reveal .pass-showcase { margin: 0; padding: 0; }
+.pass-reveal .card-stage { container-type: inline-size; }
+.pass-reveal .card-face { padding: 6cqw; }
+.pass-reveal .pass-brand span { font-size: 4cqw; }
+.pass-reveal .pass-quota { font-size: 10cqw; }
+.pass-reveal .pass-tier, .pass-reveal .pass-sub { font-size: 3cqw; }
+.pass-reveal .pass-models { font-size: 2.75cqw; }
+.pass-reveal-actions { justify-content: flex-end; padding-top: 16px; }
+.pass-reveal-actions .btn-ghost { background: var(--bg); }
+.pass-reveal .card-stage:focus-visible { outline: 2px solid #bfd6ff; outline-offset: 6px; }
 
 /* Sections */
 .section {

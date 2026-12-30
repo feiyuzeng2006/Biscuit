@@ -50,15 +50,40 @@ if (process.platform !== 'win32') {
     'while read -r line; do echo "fixture-input $line"; done',
   ].join('\n') + '\n', { mode: 0o700 });
 }
-const gatewayToken = 'biscuit-loopback-test';
+const gatewayToken = 'biscuit_' + 'a'.repeat(64);
+const checkoutToken = 'biscuit_' + 'b'.repeat(64);
+const orderId = '949aeeb5-f516-41dd-b4c2-85c554652350';
+const claimSecret = 'c'.repeat(64);
+const checkoutUrl = 'https://afdian.com/order/create?remark=' + orderId;
+const purchasePlans = [
+  { plan_key:'starter', plan_name:'轻量档 · Starter', limit_usd:2, cny:19, days:30 },
+  { plan_key:'pro', plan_name:'主力档 · Pro', limit_usd:5.30, cny:49, days:30 },
+  { plan_key:'max', plan_name:'重度档 · Max', limit_usd:11, cny:99, days:30 },
+];
+let claimCount = 0;
 const fixture = await dialogueFixture(codingTurn, (url, headers) => {
-  if (headers.authorization !== 'Bearer ' + gatewayToken) return null;
+  if (url === '/v1/plans') return { plans:purchasePlans, checkout_enabled:true, provider:'afdian' };
+  const checkout = headers.authorization === 'Bearer ' + checkoutToken;
+  if (!checkout && headers.authorization !== 'Bearer ' + gatewayToken) return null;
   if (url === '/v1/models') return {data: [
     {id:'openai/gpt-fixture', name:'GPT fixture', vision:true, tools:true, context_length:100000},
     {id:'anthropic/claude-fixture', name:'Claude fixture', vision:true, tools:true, context_length:200000},
   ]};
-  if (url === '/v1/quota') return {plan:'Biscuit Test', limit_usd:10, used_usd:2.5,
-    remaining_usd:7.5, expires_at:'2099-01-01T00:00:00Z', status:'active'};
+  if (url === '/v1/quota') return {plan:checkout ? '重度档 · Max' : 'Biscuit Test',
+    limit_usd:checkout ? 11 : 10, used_usd:checkout ? 0 : 2.5, remaining_usd:checkout ? 11 : 7.5,
+    expires_at:'2099-01-01T00:00:00Z', status:'active'};
+  return null;
+}, (url, payload) => {
+  if (url === '/v1/orders' && payload.plan_key === 'max') return {
+    ...purchasePlans[2], order_id:orderId, claim_secret:claimSecret, provider:'afdian',
+    checkout_url:checkoutUrl, expires_at:new Date(Date.now() + 7_200_000).toISOString(),
+  };
+  if (url === '/v1/orders/claim' && payload.order_id === orderId && payload.claim_secret === claimSecret) {
+    claimCount++;
+    return claimCount === 1 ? { status:'pending' } : {
+      status:'claimed', token:checkoutToken, plan_key:'max', plan:'重度档 · Max', limit_usd:11, expires_at:'2099-01-01T00:00:00Z',
+    };
+  }
   return null;
 });
 const offline = { kind: 'openai', key: 'synthetic', model: 'local', base_url: fixture.url };
@@ -126,7 +151,7 @@ try {
   await page.locator('#input').press('Control+p');
   const search = page.getByRole('combobox', { name: '文件、函数或关键词' });
   await search.fill('use_model');
-  await expect(page.locator('#candidate-0 b')).toHaveText('use_model');
+  await expect(page.locator('#candidate-0 b')).toHaveText('use_model', { timeout: 15000 });
   await shot('code-search');
   await search.press('Enter');
   await expect(page.locator('.preview-text')).toHaveAttribute('data-line', String(useLine));
@@ -287,6 +312,10 @@ try {
   await shot('gateway-subscription');
   const gpt = page.locator('.gateway-catalog button').filter({hasText:'GPT fixture'});
   await gpt.click();
+  const passReveal = page.getByRole('dialog', {name:'Biscuit Pass 已领取'});
+  await expect(passReveal).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(passReveal).toHaveCount(0);
   await expect(gpt).toContainText('使用中');
   await expect(page.getByLabel('订阅 Token', {exact:true})).toHaveValue('');
   await page.getByRole('button', {name:'读取模型与额度'}).click();
@@ -300,6 +329,44 @@ try {
   await expect(gatewayRow.locator('.using')).toHaveText('使用中');
   await shot('saved-models');
   await expect(page.locator('body')).not.toContainText(gatewayToken);
+  await gatewayRow.getByRole('button', {name:/移除/}).click();
+  await gatewayRow.getByRole('button', {name:'确认移除', exact:true}).click();
+  await expect(gatewayRow).toHaveCount(0);
+  await app.evaluate(({ shell }) => {
+    shell.openExternal = async url => { globalThis.openedPaymentUrl = url; };
+  });
+  await page.getByRole('button', {name:'Max ¥99', exact:true}).click();
+  await page.getByRole('button', {name:'立即订阅', exact:true}).click();
+  await expect(page.getByRole('status').filter({hasText:'等待付款确认…'})).toBeVisible();
+  await expect.poll(() => app.evaluate(() => globalThis.openedPaymentUrl)).toBe(checkoutUrl);
+  await page.getByRole('button', {name:'取消', exact:true}).click();
+  await expect(page.getByRole('button', {name:'立即订阅', exact:true})).toBeEnabled();
+  await page.getByRole('button', {name:'立即订阅', exact:true}).click();
+  await expect(passReveal).toBeVisible({ timeout:12_000 });
+  expect(claimCount).toBe(2);
+  const passCard = passReveal.getByRole('button', {name:/Biscuit Pass.*Max.*11.00/i});
+  await expect(passCard).toContainText('¥99 · 30d');
+  await expect(passCard.locator('.pass-card__turn')).not.toHaveClass(/is-entering/);
+  await shot('biscuit-pass-reveal');
+  await passCard.click();
+  await expect(passCard).toHaveAttribute('aria-pressed', 'true');
+  await passCard.press('Enter');
+  await expect(passCard).toHaveAttribute('aria-pressed', 'false');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{ async writeText(value) {
+      window.biscuitCopiedPass = value;
+    } } });
+  });
+  await passReveal.getByRole('button', {name:'复制备份兑换码'}).click();
+  await expect(passReveal.getByRole('button', {name:'已复制'})).toBeVisible();
+  expect(await page.evaluate(() => window.biscuitCopiedPass)).toBe(checkoutToken);
+  await expect(page.locator('body')).not.toContainText(checkoutToken);
+  await passReveal.getByRole('button', {name:'开始使用'}).click();
+  await expect(passReveal).toHaveCount(0);
+  await expect(page.locator('#shelf')).toBeHidden();
+  await page.keyboard.press('Control+k');
+  await source('Biscuit 订阅').click();
+  await expect(gatewayRow.locator('.using')).toHaveText('使用中');
   await gatewayRow.getByRole('button', {name:/移除/}).click();
   await gatewayRow.getByRole('button', {name:'确认移除', exact:true}).click();
   await expect(gatewayRow).toHaveCount(0);

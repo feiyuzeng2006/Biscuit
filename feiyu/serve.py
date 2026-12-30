@@ -1182,6 +1182,8 @@ class Server:
                         self.bot_drop(who)
                 elif op == "subscription":
                     self.connections.activate(json.loads(text))
+                elif op == "subscription_claim":
+                    self.connections.activate_claim(*json.loads(text))
                 elif op == "delivery":
                     if self.trusted and self.delivery is not None:
                         self.delivery.handle(self, text)

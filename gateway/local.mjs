@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +10,10 @@ import { hasUpstreamKey } from './upstreams.mjs';
 export function sqliteLedger(filename = ':memory:') {
   const db = new DatabaseSync(filename);
   db.exec('PRAGMA busy_timeout = 5000;');
-  db.exec(readFileSync(new URL('./migrations/0001_subscriptions.sql', import.meta.url), 'utf8'));
+  const migrations = new URL('./migrations/', import.meta.url);
+  for (const file of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
+    db.exec(readFileSync(new URL(file, migrations), 'utf8'));
+  }
   return {
     close: () => db.close(),
     prepare(query) {
@@ -19,7 +22,20 @@ export function sqliteLedger(filename = ':memory:') {
         first: async () => stmt.get(...args),
         all: async () => ({ results: stmt.all(...args) }),
         run: async () => ({ meta: { changes: stmt.run(...args).changes } }),
+        execute: () => stmt.columns().length ? { results: stmt.all(...args) }
+          : { meta: { changes: stmt.run(...args).changes } },
       }) };
+    },
+    async batch(statements) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const results = statements.map(stmt => stmt.execute());
+        db.exec('COMMIT');
+        return results;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
   };
 }

@@ -1,6 +1,7 @@
 """Coding plans, Biscuit gateway, and the trusted-window subscription protocol."""
 from datetime import datetime
 import hashlib
+import http.client
 import ipaddress
 import json
 import math
@@ -14,11 +15,16 @@ import urllib.request
 from . import __version__, chatgpt, keys
 
 GATEWAY = "biscuit-gateway"
+PASS_TIERS = ("starter", "pro", "max")
+PASS_TOKEN = re.compile(r"biscuit_[a-f0-9]{64}")
+CLAIM_SECRET = re.compile(r"[a-f0-9]{64}")
+ORDER_ID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+CHECKOUT_HOSTS = {"afdian": {"afdian.com"}, "creem": {"creem.io", "www.creem.io", "checkout.creem.io"}}
 
 
 def gateway_url(value):
     error = chatgpt.AccountError("请填写 HTTPS 网关地址，例如 https://api.example.com/v1。HTTP 仅可用于本机测试。")
-    if not isinstance(value, str) or not 1 <= len(value) <= 2048 or re.search(r"[\s\\?#]", value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 2048 or re.search(r"[\s\\?#\x00-\x1f\x7f]", value):
         raise error
     try:
         url = urllib.parse.urlsplit(value)
@@ -62,27 +68,148 @@ def gateway_credentials(msg):
     return base, token
 
 
-def gateway_request(base, token, endpoint):
-    request = urllib.request.Request(base + endpoint, headers={
-        "Accept": "application/json", "Authorization": "Bearer " + token,
-        "User-Agent": f"Biscuit/{__version__}",
-    })
+def gateway_request(base, token, endpoint, *, payload=None, limit=2_000_000):
+    headers = {"Accept": "application/json", "User-Agent": f"Biscuit/{__version__}"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    try:
+        request = urllib.request.Request(base + endpoint, headers=headers,
+                                         data=json.dumps(payload).encode() if payload is not None else None)
+    except (ValueError, TypeError):
+        raise chatgpt.AccountError("Biscuit 网关请求格式不正确。") from None
     try:
         with urllib.request.build_opener(chatgpt._NoRedirect).open(request, timeout=12) as response:
-            raw = response.read(2_000_001)
-            if len(raw) <= 2_000_000:
+            raw = response.read(limit + 1)
+            if len(raw) <= limit:
                 data = json.loads(raw)
                 if isinstance(data, dict):
                     return data
     except urllib.error.HTTPError as exc:
         with exc:
-            if exc.code in (401, 403):
+            if token and exc.code in (401, 403):
                 raise chatgpt.AccountError("订阅 Token 无效、已吊销或无法访问该网关。") from None
+            if endpoint == "/orders" and exc.code == 503:
+                raise chatgpt.AccountError("此套餐暂时无法在线支付，请联系管理员或使用已有兑换码。") from None
+            if endpoint == "/orders/claim" and exc.code in (400, 401, 403, 404):
+                raise chatgpt.AccountError("没有找到付款订单，或领取凭据无效。") from None
             if exc.code == 429:
                 raise chatgpt.AccountError("网关暂时限流，请稍后再试。") from None
-    except (OSError, ValueError, RecursionError):
+    except (OSError, ValueError, RecursionError, http.client.HTTPException):
         pass
     raise chatgpt.AccountError("无法读取 Biscuit 网关，请检查地址、网络和网关状态。")
+
+
+def _pass_plan(data, name_field="plan_name"):
+    if not isinstance(data, dict) or data.get("plan_key") not in PASS_TIERS:
+        raise ValueError
+    name = data.get(name_field)
+    limit = data.get("limit_usd")
+    if (not isinstance(name, str) or not 1 <= len(name) <= 80 or not name.isprintable()
+            or type(limit) not in (int, float) or not 0 < limit <= 1e9):
+        raise ValueError
+    return {"plan_key": data["plan_key"], name_field: name, "limit_usd": limit}
+
+
+def _checkout_plan(data):
+    plan = _pass_plan(data)
+    if type(data.get("cny")) is not int or not 0 < data["cny"] <= 10_000:
+        raise ValueError
+    if type(data.get("days")) is not int or not 0 < data["days"] <= 3650:
+        raise ValueError
+    return {**plan, "cny": data["cny"], "days": data["days"],
+            "checkout_available": data.get("checkout_available") is not False}
+
+
+def _pass_expiry(data):
+    value = data.get("expires_at")
+    if not isinstance(value, str) or len(value) > 40 or datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is None:
+        raise ValueError
+    return value
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def gateway_plans(base):
+    base = gateway_url(base)
+    data = gateway_request(base, None, "/plans", limit=32_768)
+    try:
+        if (type(data.get("checkout_enabled")) is not bool or
+                data.get("provider") not in (None, "afdian", "creem") or
+                data["checkout_enabled"] != (data.get("provider") is not None) or
+                not isinstance(data.get("plans"), list) or len(data["plans"]) != len(PASS_TIERS)):
+            raise ValueError
+        plans = [_checkout_plan(row) for row in data["plans"]]
+        if {plan["plan_key"] for plan in plans} != set(PASS_TIERS):
+            raise ValueError
+    except ValueError:
+        raise chatgpt.AccountError("Biscuit 网关返回的套餐格式不正确。") from None
+    return {"base_url": base, "plans": plans, "checkout_enabled": data["checkout_enabled"],
+            "provider": data.get("provider")}
+
+
+def gateway_order_create(base, plan_key):
+    base = gateway_url(base)
+    if plan_key not in PASS_TIERS:
+        raise chatgpt.AccountError("请选择有效的 Biscuit Pass 套餐。")
+    data = gateway_request(base, None, "/orders", payload={"plan_key": plan_key}, limit=32_768)
+    try:
+        plan = _checkout_plan(data)
+        secret, order_id = data.get("claim_secret"), data.get("order_id")
+        provider, checkout = data.get("provider"), data.get("checkout_url")
+        if (not _matches(CLAIM_SECRET, secret) or not _matches(ORDER_ID, order_id)
+                or plan["plan_key"] != plan_key or not isinstance(provider, str) or provider not in CHECKOUT_HOSTS
+                or not isinstance(checkout, str) or not 1 <= len(checkout) <= 8192
+                or re.search(r"[\s\\\x00-\x1f\x7f]", checkout)):
+            raise ValueError
+        url = urllib.parse.urlsplit(checkout)
+        if (url.scheme != "https" or url.hostname not in CHECKOUT_HOSTS[provider] or url.port is not None
+                or url.username is not None or url.password is not None or secret in urllib.parse.unquote(checkout)):
+            raise ValueError
+        expires = _pass_expiry(data)
+    except ValueError:
+        raise chatgpt.AccountError("Biscuit 网关返回的支付链接或订单无效。") from None
+    return {**plan, "base_url": base, "order_id": order_id, "claim_secret": secret, "provider": provider,
+            "checkout_url": checkout, "expires_at": expires}
+
+
+def gateway_order_claim(base, order_id, claim_secret):
+    base = gateway_url(base)
+    if (not _matches(ORDER_ID, order_id) or not _matches(CLAIM_SECRET, claim_secret)
+            or claim_secret in base):
+        raise chatgpt.AccountError("订单领取凭据格式不正确。")
+    data = gateway_request(base, None, "/orders/claim", limit=32_768,
+                           payload={"order_id": order_id, "claim_secret": claim_secret})
+    status, token = data.get("status"), data.get("token")
+    if status in ("pending", "expired"):
+        return {"status": status}
+    if status == "claimed":
+        if token is None:
+            return {"status": status, "token": None}
+        if _matches(PASS_TOKEN, token):
+            result = {"status": status, "token": token, "base_url": base, "models": [],
+                      "quota": None, "active": None}
+            # The server has consumed the one-time claim. Keep the token if follow-up requests fail.
+            try:
+                result.update(_pass_plan(data, "plan"), expires_at=_pass_expiry(data))
+            except ValueError:
+                pass
+            if token in base:
+                return result
+            try:
+                result["quota"] = gateway_quota(base, token)
+            except chatgpt.AccountError:
+                pass
+            if result["quota"] is None or result["quota"]["status"] == "active":
+                try:
+                    result["models"] = list(gateway_catalog(base, token).values())
+                except chatgpt.AccountError:
+                    pass
+            return result
+    raise chatgpt.AccountError("Biscuit 网关返回的领取状态不正确。")
 
 
 def gateway_catalog(base, token):
@@ -131,9 +258,16 @@ def gateway_quota(base, token):
                 **{key: data[key] for key in amounts})
 
 
-def save_gateway(base, token, choice):
+def save_gateway(base, token, choice, *, keep_existing=False):
     name = f"Biscuit · {choice['id']} · {urllib.parse.urlsplit(base).netloc}"
-    old = keys.load().get(name)
+    entries = keys.load()
+    if keep_existing:
+        original = name
+        number = 1
+        while name in entries and (entries[name].get("base_url"), entries[name].get("key")) != (base, token):
+            number += 1
+            name = f"{original} ({number})"
+    old = entries.get(name)
     if old and (old.get("plan") != GATEWAY or old.get("base_url") != base):
         raise chatgpt.AccountError("Biscuit 模型配置名称已被使用，请先移除冲突的配置。")
     keys.add(name, base_url=base, model=choice["id"], key=token, plan=GATEWAY,
@@ -264,6 +398,7 @@ class Connections:
         self.choices = {}
         self.plan_choices = {}
         self.gateway_choices = None
+        self.checkout = threading.Lock()
 
     def reply(self, msg, **data):
         self.server.proto.send("subscription", ticket=msg.get("ticket"), action=msg.get("action"), **data)
@@ -279,6 +414,10 @@ class Connections:
                 self.reply(msg, error="请等当前轮次结束后再切换。")
             else:
                 self.server.inbox.put(("subscription", json.dumps(msg)))
+        elif action in ("gateway_plans", "gateway_order_create", "gateway_order_claim"):
+            if action != "gateway_plans" and not self.checkout.acquire(blocking=False):
+                return self.reply(msg, error="上一次订单操作尚未结束，请稍后再试。")
+            threading.Thread(target=self.fetch_checkout, args=(msg,), daemon=True).start()
         elif action in ("list", "catalog", "login", "logout", "plan_models", "gateway_models", "gateway_quota"):
             if action in ("login", "logout") and self.server.busy:
                 return self.reply(msg, error="请等当前轮次结束后再更改账户。")
@@ -289,6 +428,44 @@ class Connections:
             threading.Thread(target=self.fetch, args=(msg,), daemon=True).start()
         else:
             self.reply(msg, error="不支持的订阅操作。")
+
+    def fetch_checkout(self, msg):
+        action, base = msg["action"], msg.get("base_url")
+        try:
+            if action == "gateway_plans":
+                result = gateway_plans(base)
+            elif action == "gateway_order_create":
+                result = gateway_order_create(base, msg.get("plan_key"))
+            else:
+                result = gateway_order_claim(base, msg.get("order_id"), msg.get("claim_secret"))
+                if result.get("token"):
+                    self.server.inbox.put(("subscription_claim", json.dumps((msg, result))))
+                    return
+        except chatgpt.AccountError as exc:
+            result = {"error": str(exc)}
+        except Exception:
+            result = {"error": "暂时无法处理 Biscuit 订单，请稍后重试。"}
+        finally:
+            if action != "gateway_plans":
+                self.checkout.release()
+        self.reply(msg, **result)
+
+    def activate_claim(self, msg, result):
+        models = result["models"]
+        if models:
+            try:
+                name = save_gateway(result["base_url"], result["token"], models[0], keep_existing=True)
+                if self.server.agent.use_model(name):
+                    result["active"] = name
+                self.server.push_models()
+                self.server.push_help()
+                self.server.push_settings()
+                self.server.push_status()
+            except Exception:
+                pass
+        if result["active"] is None:
+            result["activation_error"] = "兑换码已领取。请复制备份，再到 Biscuit 订阅中读取模型与额度。"
+        self.reply(msg, **result)
 
     def fetch(self, msg):
         ref, action = msg.get("account", ""), msg["action"]
@@ -338,6 +515,7 @@ class Connections:
             if not self.server.trusted:
                 raise chatgpt.AccountError("请从受信任的桌面应用管理订阅。")
             agent = self.server.agent
+            reveal = False
             if self.server.busy:
                 raise chatgpt.AccountError("请等当前轮次结束后再切换。")
             action = msg["action"]
@@ -371,6 +549,7 @@ class Connections:
                         or time.monotonic() - catalog[3] > 600 or selected not in catalog[2]):
                     raise chatgpt.AccountError("请先刷新此订阅的模型目录与额度。")
                 previous = keys.load()
+                reveal = _matches(PASS_TOKEN, token) and all(row.get("key") != token for row in previous.values())
                 name = save_gateway(base, token, catalog[2][selected])
                 try:
                     activated = agent.use_model(name)
@@ -391,7 +570,7 @@ class Connections:
             if action == "remove":
                 self.reply(msg, removed=name)
             else:
-                self.reply(msg, active=name)
+                self.reply(msg, active=name, **({"reveal": True} if reveal else {}))
         except chatgpt.AccountError as exc:
             self.reply(msg, error=str(exc))
         except Exception:

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <title>Privacy Policy · Biscuit</title>
+  <meta name="description" content="Privacy Policy for Biscuit Desktop and Biscuit Pass." />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="site.css" />
+</head>
+<body data-page="legal">
+  <a class="skip-link" href="#content">Skip to content</a>
+
+  <div class="site-shell blog-site">
+    <header class="site-bar">
+      <a class="brand" href="./" aria-label="Biscuit">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Biscuit</span>
+      </a>
+      <nav class="site-tools" data-fluid="x" data-fluid-items=".site-tool" aria-label="Navigation">
+        <a class="site-tool site-tool--text" href="./">Download</a>
+        <a class="site-tool site-tool--text" href="pass.html">Biscuit Pass</a>
+        <a class="site-tool site-tool--text" href="terms.html">Terms</a>
+        <a class="site-tool site-tool--text is-current" href="privacy.html" aria-current="page">Privacy</a>
+        <button type="button" id="theme-toggle" class="site-tool theme-toggle" aria-label="Toggle theme" title="Toggle theme" aria-pressed="false">
+          <svg class="theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.85 9.1A5.95 5.95 0 0 1 6.9 2.15a5.94 5.94 0 1 0 6.95 6.95Z"/>
+          </svg>
+          <svg class="theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.65"/>
+            <path d="M8 1.35v1.35m0 10.6v1.35M1.35 8H2.7m10.6 0h1.35M3.3 3.3l.95.95m7.5 7.5.95.95m0-9.4-.95.95m-7.5 7.5-.95.95"/>
+          </svg>
+        </button>
+      </nav>
+    </header>
+
+    <main id="content">
+      <header class="hero">
+        <span class="hero-ver mono">Last updated · 2026-12-30</span>
+        <h1 class="hero-title">Privacy Policy</h1>
+        <p class="hero-lead">隐私政策 — Minimal data collection, local-first storage, zero prompt logging.</p>
+      </header>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>1. Local-First Desktop App / 本地优先</h2>
+        </div>
+        <p>
+          Biscuit Desktop runs locally on your machine. Your source code, workspace files, conversation history, and API keys are stored only on your own device (with restricted <code>0600</code> permissions on Unix systems). Biscuit does not require user account registration, phone numbers, or telemetry.
+        </p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>2. Biscuit Pass Gateway Data / 订阅网关数据</h2>
+        </div>
+        <ol class="principles">
+          <li><strong>No prompt or code storage.</strong> The Biscuit Pass gateway forwards inference requests in memory only. We do not store your prompts, source code, or model outputs in our database or logs.</li>
+          <li><strong>Hashed credentials only.</strong> Subscription tokens are stored in our ledger solely as one-way SHA-256 hashes alongside plan name, USD quota usage, and expiration timestamp.</li>
+          <li><strong>Payment processing.</strong> Checkout, billing, and tax compliance are handled by Creem as Merchant of Record. We never see or store your payment card or bank details; we store only the order reference needed to issue or recover your pass.</li>
+        </ol>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>3. Upstream AI Providers / 上游模型服务商</h2>
+        </div>
+        <p>
+          When you send a request through Biscuit Pass, your request payload is transmitted over HTTPS to the upstream AI provider corresponding to the model you selected (such as OpenRouter or the model vendor's official API). Processing of relayed prompts is governed by the selected upstream provider's privacy policy.
+        </p>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2>4. Contact &amp; Deletion / 联系与数据删除</h2>
+        </div>
+        <p>
+          To revoke a pass or request deletion of order metadata, contact <a class="inline-link" href="mailto:feiyuceng06@gmail.com">feiyuceng06@gmail.com</a>.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <script src="site.js" defer></script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 // Synthetic loopback only: no credentials, remote host, or provider SDK mock.
 import http from 'node:http';
-export async function dialogueFixture(reply, get) {
+export async function dialogueFixture(reply, get, post) {
   const requests = [];
   const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && get) {
@@ -9,11 +9,17 @@ export async function dialogueFixture(reply, get) {
       res.end(JSON.stringify(result || { error: 'invalid test credential' }));
       return;
     }
-    if (req.method !== 'POST' || !req.url.endsWith('/chat/completions')) {
+    if (req.method !== 'POST' || (!post && !req.url.endsWith('/chat/completions'))) {
       res.writeHead(404); res.end(); return;
     }
     let raw = ''; for await (const chunk of req) raw += chunk;
     const payload=JSON.parse(raw);
+    if (!req.url.endsWith('/chat/completions')) {
+      const result = post(req.url, payload);
+      res.writeHead(result ? 200 : 404, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify(result ?? {}));
+      return;
+    }
     requests.push(payload);
     res.writeHead(200, {'Content-Type': 'text/event-stream'});
     if (reply) {
