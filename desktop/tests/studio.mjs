@@ -57,12 +57,15 @@ const checkoutToken = 'biscuit_' + 'b'.repeat(64);
 const orderId = '949aeeb5-f516-41dd-b4c2-85c554652350';
 const claimSecret = 'c'.repeat(64);
 const checkoutUrl = 'https://afdian.com/order/create?remark=' + orderId;
+const pendingKey = 'biscuit-gateway-pending-order';
 const purchasePlans = [
   { plan_key:'starter', plan_name:'轻量档 · Starter', limit_usd:2, cny:19, days:30 },
   { plan_key:'pro', plan_name:'主力档 · Pro', limit_usd:5.30, cny:49, days:30 },
   { plan_key:'max', plan_name:'重度档 · Max', limit_usd:11, cny:99, days:30 },
 ];
 let claimCount = 0;
+let orderCount = 0;
+let paid;
 const fixture = await dialogueFixture(codingTurn, (url, headers) => {
   if (url === '/v1/plans') return { plans:purchasePlans, checkout_enabled:true, provider:'afdian' };
   const checkout = headers.authorization === 'Bearer ' + checkoutToken;
@@ -76,18 +79,27 @@ const fixture = await dialogueFixture(codingTurn, (url, headers) => {
     expires_at:'2099-01-01T00:00:00Z', status:'active'};
   return null;
 }, (url, payload) => {
-  if (url === '/v1/orders' && payload.plan_key === 'max') return {
-    ...purchasePlans[2], order_id:orderId, claim_secret:claimSecret, provider:'afdian',
-    checkout_url:checkoutUrl, expires_at:new Date(Date.now() + 7_200_000).toISOString(),
-  };
+  if (url === '/v1/orders' && payload.plan_key === 'max') {
+    orderCount++;
+    return { ...purchasePlans[2], order_id:orderId, claim_secret:claimSecret, provider:'afdian',
+      checkout_url:checkoutUrl, expires_at:new Date(Date.now() + 7_200_000).toISOString() };
+  }
   if (url === '/v1/orders/claim' && payload.order_id === orderId && payload.claim_secret === claimSecret) {
     claimCount++;
-    return claimCount === 1 ? { status:'pending' } : {
-      status:'claimed', token:checkoutToken, plan_key:'max', plan:'重度档 · Max', limit_usd:11, expires_at:'2099-01-01T00:00:00Z',
-    };
+    return paid ?? { status:'pending' };
   }
   return null;
 });
+const paidClaim = () => {
+  const response = Promise.withResolvers();
+  paid = response.promise;
+  return () => {
+    response.resolve({
+      status:'claimed', token:checkoutToken, plan_key:'max', plan:'重度档 · Max', limit_usd:11, expires_at:'2099-01-01T00:00:00Z',
+    });
+    paid = { status:'claimed', token:null };
+  };
+};
 const offline = { kind: 'openai', key: 'synthetic', model: 'local', base_url: fixture.url };
 env.NO_PROXY = env.no_proxy = '127.0.0.1,localhost,::1';
 const source = (await fs.readFile(path.join(workspace, 'feiyu', 'agent.py'), 'utf8')).split(/\r?\n/);
@@ -343,9 +355,36 @@ try {
   await expect.poll(() => app.evaluate(() => globalThis.openedPaymentUrl)).toBe(checkoutUrl);
   await page.getByRole('button', {name:'取消', exact:true}).click();
   await expect(page.getByRole('button', {name:'立即订阅', exact:true})).toBeEnabled();
+  const pending = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), pendingKey);
+  expect(await pending()).toBeNull();
+  const beforePurchase = claimCount;
   await page.getByRole('button', {name:'立即订阅', exact:true}).click();
+  await expect(page.getByRole('status').filter({hasText:'等待付款确认…'})).toBeVisible();
+  await expect.poll(() => claimCount).toBeGreaterThan(beforePurchase);
+  const beforeClose = await pending();
+  expect(beforeClose).toEqual({ base_url:fixture.url, order_id:orderId, claim_secret:claimSecret,
+    plan_key:'max', provider:'afdian', checkout_url:checkoutUrl, expires_at:expect.any(String) });
+  await page.keyboard.press('Escape');
+  await expect(settings).toBeHidden();
+  expect(await pending()).toEqual(beforeClose);
+  const releaseClaim = paidClaim();
+  const beforeResume = claimCount;
+  await page.keyboard.press('Control+k');
+  await source('Biscuit 订阅').click();
+  await expect(page.getByRole('status').filter({hasText:'正在确认上次付款订单…'})).toBeVisible();
+  await expect(page.getByRole('button', {name:'Max $15.00', exact:true})).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('网关地址')).toHaveValue(fixture.url);
+  await expect.poll(() => claimCount).toBe(beforeResume + 1);
+  await page.keyboard.press('Control+k');
+  await expect(settings).toBeHidden();
+  releaseClaim();
+  await expect.poll(pending).toBeNull();
+  await page.keyboard.press('Control+k');
   await expect(passReveal).toBeVisible({ timeout:12_000 });
-  expect(claimCount).toBe(2);
+  expect(claimCount).toBe(beforeResume + 1);
+  expect(orderCount).toBe(2);
+  const storage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
+  expect(storage).not.toMatch(/claim_secret|biscuit_[a-f0-9]{64}/i);
   const passCard = passReveal.getByRole('button', {name:/Biscuit Pass.*Max.*11.00/i});
   await expect(passCard).toContainText('$15.00 · 30d');
   await expect(passCard.locator('.pass-card__turn')).not.toHaveClass(/is-entering/);

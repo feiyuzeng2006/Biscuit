@@ -219,7 +219,10 @@
     const reveal = document.getElementById("pass-reveal");
     const revealCard = document.getElementById("pass-reveal-card");
     const copy = document.getElementById("pass-copy");
+    const pendingKey = "biscuit-pass-pending-order";
     let offer, task, revealToken;
+    let checkoutMessage = "";
+    let pageActive = true;
     let enterTimer = 0;
     function finishEnter() {
       if (enterTimer) { clearTimeout(enterTimer); enterTimer = 0; }
@@ -289,33 +292,138 @@
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(14_000)]) : AbortSignal.timeout(6500),
       });
       if (!res.ok) {
-        await res.body?.cancel();
-        throw new Error("暂时无法连接 Biscuit 支付网关。");
+        await res.body?.cancel().catch(() => {});
+        throw Object.assign(new Error("暂时无法连接 Biscuit 支付网关。"), { status: res.status });
       }
       return quotaData(res);
     }
 
     function updateBuy() {
       if (!checkout || !buy) return;
-      checkout.hidden = offer?.checkout_enabled !== true;
+      checkout.hidden = !task && !checkoutMessage && offer?.checkout_enabled !== true;
       const available = offer?.plans?.some(plan => plan.plan_key === activePlanKey && plan.checkout_available !== false);
       buy.disabled = !!task || !available;
-      if (!task && offer?.checkout_enabled) {
-        checkoutStatus.textContent = available ? "" : "此套餐尚未开通在线支付。";
-      }
+      if (!task) checkoutStatus.textContent = checkoutMessage ||
+        (offer?.checkout_enabled && !available ? "此套餐尚未开通在线支付。" : "");
     }
 
     function endCheckout(message = "") {
       if (task) {
         task.controller.abort();
         clearTimeout(task.timer);
+        clearTimeout(task.expiryTimer);
         task = undefined;
       }
       cancel.hidden = true;
       payLink.hidden = true;
       payLink.removeAttribute("href");
+      checkoutMessage = message;
       updateBuy();
-      if (message) checkoutStatus.textContent = message;
+    }
+
+    function pendingOrder(data) {
+      if (!data || typeof data !== "object") return;
+      const { order_id, claim_secret, plan_key, provider, checkout_url, expires_at } = data;
+      const expires = typeof expires_at === "string" ? Date.parse(expires_at) : NaN;
+      if (typeof plan_key !== "string" || !Object.hasOwn(PLANS, plan_key) ||
+          typeof order_id !== "string" || order_id.length !== 36 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(order_id) ||
+          typeof claim_secret !== "string" || claim_secret.length !== 64 || !/^[a-f0-9]{64}$/.test(claim_secret) ||
+          !Number.isFinite(expires) || expires <= Date.now() ||
+          !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(expires_at) ||
+          typeof checkout_url !== "string" || checkout_url.length > 8192 || /[\s\\\x00-\x1f\x7f]/.test(checkout_url)) return;
+      const hosts = provider === "afdian" ? ["afdian.com"] :
+        provider === "creem" ? ["creem.io", "www.creem.io", "checkout.creem.io"] : [];
+      const authority = /^https:\/\/([^/?#]+)/.exec(checkout_url)?.[1];
+      if (!hosts.includes(authority)) return;
+      const decoded = decodeURIComponent(checkout_url).toLowerCase();
+      if (decoded.includes(claim_secret) || decoded.includes("claim_secret") || /biscuit_[a-f0-9]{64}/.test(decoded)) return;
+      return { order_id, claim_secret, plan_key, provider, checkout_url, expires_at };
+    }
+
+    function clearPending(raw) {
+      try {
+        if (typeof raw === "string" && localStorage.getItem(pendingKey) === raw) localStorage.removeItem(pendingKey);
+      } catch { /* Storage may be unavailable. */ }
+    }
+
+    function readPending() {
+      let raw;
+      try {
+        raw = localStorage.getItem(pendingKey);
+        if (raw === null) return;
+        const data = JSON.parse(raw);
+        const order = pendingOrder(data);
+        if (order && Object.keys(data).length === Object.keys(order).length) return { order, raw };
+      } catch { /* Remove malformed data below. */ }
+      clearPending(raw);
+    }
+
+    function pollOrder(current, message) {
+      const { order, controller, raw } = current;
+      const { signal } = controller;
+      const expires = Date.parse(order.expires_at);
+      const complete = (message) => { clearPending(raw); endCheckout(message); };
+      const expire = () => complete("付款订单已过期，请重新发起订阅。");
+      cancel.hidden = false;
+      payLink.href = order.checkout_url;
+      payLink.hidden = false;
+      checkoutStatus.textContent = message;
+      function scheduleExpiry() {
+        const remaining = expires - Date.now();
+        if (remaining <= 0) return expire();
+        current.expiryTimer = setTimeout(scheduleExpiry, Math.min(2_147_483_647, remaining));
+      }
+      scheduleExpiry();
+
+      const check = async () => {
+        if (signal.aborted) return;
+        if (Date.now() >= expires) return expire();
+        if (raw && readPending()?.raw !== raw) return endCheckout();
+        let result, terminal;
+        try {
+          result = await checkoutRequest("/orders/claim", {
+            order_id: order.order_id, claim_secret: order.claim_secret,
+          }, signal);
+        } catch (error) {
+          terminal = error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status);
+        }
+        if (signal.aborted) return;
+        if (result?.status === "claimed" && typeof result.token === "string" &&
+            result.token.length === 72 && /^biscuit_[a-f0-9]{64}$/.test(result.token)) {
+          complete();
+          showPass(order.plan_key, Number.isFinite(result.limit_usd) ? result.limit_usd : PLANS[order.plan_key].usd, result.token);
+          return;
+        }
+        if (Date.now() >= expires) return expire();
+        if (raw && readPending()?.raw !== raw) return endCheckout();
+        if (result?.status === "claimed") return complete(result.token ?
+          "兑换码格式不正确，请联系管理员。" : "此订单的兑换码已领取。");
+        if (result?.status === "expired") return expire();
+        if (terminal) return complete("没有找到付款订单，或领取凭据无效。");
+        checkoutStatus.textContent = result?.status === "pending" ? "等待付款确认…" : "正在重试确认付款…";
+        current.timer = setTimeout(current.poll, 3000);
+      };
+      current.poll = () => {
+        clearTimeout(current.timer);
+        current.timer = 0;
+        // Let the winning tab remove the order before another tab sends a claim.
+        if (raw && navigator.locks) navigator.locks.request(pendingKey, { signal }, check).catch(() => {});
+        else void check();
+      };
+      current.poll();
+    }
+
+    function resumeCheckout() {
+      if (!pageActive) return;
+      const pending = readPending();
+      if (task) {
+        if (!task.raw || task.raw === pending?.raw) return;
+        endCheckout();
+      }
+      if (!pending || reveal.open) return;
+      task = { ...pending, controller: new AbortController() };
+      selectPlan(pending.order.plan_key);
+      pollOrder(task, "正在确认上次付款订单…");
     }
 
     function showPass(planKey, amount, token) {
@@ -356,8 +464,17 @@
       checkoutRequest("/plans").then(data => {
         if (Array.isArray(data?.plans)) { offer = data; updateBuy(); }
       }).catch(() => {});
-      cancel.addEventListener("click", () => endCheckout());
-      window.addEventListener("pagehide", () => endCheckout());
+      cancel.addEventListener("click", () => { clearPending(task?.raw); endCheckout(); });
+      window.addEventListener("pagehide", () => { pageActive = false; endCheckout(); });
+      window.addEventListener("pageshow", () => { pageActive = true; resumeCheckout(); });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") return;
+        resumeCheckout();
+        if (task?.timer) task.poll();
+      });
+      window.addEventListener("storage", event => {
+        if (event.storageArea === localStorage && (event.key === pendingKey || event.key === null)) resumeCheckout();
+      });
       copy.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(revealToken); copy.textContent = "已复制"; }
         catch { copy.textContent = "复制失败，请重试"; }
@@ -365,6 +482,7 @@
       document.getElementById("pass-start").addEventListener("click", () => reveal.close());
       reveal.addEventListener("close", () => { revealToken = undefined; revealCard.replaceChildren(); });
       buy.addEventListener("click", async () => {
+        resumeCheckout();
         if (task || buy.disabled) return;
         const planKey = activePlanKey;
         const popup = window.open("", "_blank");
@@ -376,39 +494,14 @@
         cancel.hidden = false;
         checkoutStatus.textContent = "正在打开付款页面…";
         try {
-          const order = await checkoutRequest("/orders", { plan_key: planKey }, controller.signal);
+          const order = pendingOrder(await checkoutRequest("/orders", { plan_key: planKey }, controller.signal));
           if (controller.signal.aborted) { popup?.close(); return; }
-          const url = new URL(order.checkout_url);
-          const allowed = order.provider === "afdian" ? ["afdian.com"] :
-            order.provider === "creem" ? ["creem.io", "www.creem.io", "checkout.creem.io"] : [];
-          const expires = Date.parse(order.expires_at);
-          if (url.protocol !== "https:" || url.username || url.password || url.port ||
-              !allowed.includes(url.hostname) || !/^[a-f0-9-]{36}$/.test(order.order_id) ||
-              !/^[a-f0-9]{64}$/.test(order.claim_secret) || !Number.isFinite(expires) ||
-              decodeURIComponent(url.href).includes(order.claim_secret)) throw new Error();
-          if (popup && !popup.closed) popup.location.replace(url.href);
-          else { payLink.href = url.href; payLink.hidden = false; }
-          checkoutStatus.textContent = "等待付款确认…";
-          const poll = async () => {
-            let result;
-            try {
-              result = await checkoutRequest("/orders/claim", {
-                order_id: order.order_id, claim_secret: order.claim_secret,
-              }, controller.signal);
-            } catch { /* Check again after a transient failure. */ }
-            if (controller.signal.aborted) return;
-            if (result?.status === "claimed") {
-              if (!result.token) return endCheckout("此订单的兑换码已领取。");
-              if (!/^biscuit_[a-f0-9]{64}$/.test(result.token)) return endCheckout("兑换码格式不正确，请联系管理员。");
-              endCheckout();
-              showPass(planKey, Number.isFinite(result.limit_usd) ? result.limit_usd : PLANS[planKey].usd, result.token);
-              return;
-            }
-            if (result?.status === "expired" || Date.now() >= expires) return endCheckout("付款订单已过期，请重新发起订阅。");
-            checkoutStatus.textContent = result?.status === "pending" ? "等待付款确认…" : "正在重试确认付款…";
-            current.timer = setTimeout(poll, 3000);
-          };
-          current.timer = setTimeout(poll, 3000);
+          if (order?.plan_key !== planKey) throw new Error();
+          const raw = JSON.stringify(order);
+          try { localStorage.setItem(pendingKey, raw); current.raw = raw; } catch { /* Continue in this tab. */ }
+          current.order = order;
+          try { if (popup && !popup.closed) popup.location.replace(order.checkout_url); } catch { popup?.close(); }
+          pollOrder(current, "等待付款确认…");
         } catch {
           popup?.close();
           if (!controller.signal.aborted) endCheckout("暂时无法打开付款页面，请稍后重试。");
@@ -483,6 +576,7 @@
     });
 
     selectPlan("pro", false);
+    if (buy) resumeCheckout();
   }
 
   // Hardened /v1/quota browser check (never stores token in localStorage)

@@ -15,7 +15,7 @@ export async function dialogueFixture(reply, get, post) {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const payload=JSON.parse(raw);
     if (!req.url.endsWith('/chat/completions')) {
-      const result = post(req.url, payload);
+      const result = await post(req.url, payload);
       res.writeHead(result ? 200 : 404, {'Content-Type': 'application/json'});
       res.end(JSON.stringify(result ?? {}));
       return;

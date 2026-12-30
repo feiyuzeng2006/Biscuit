@@ -186,6 +186,7 @@ function SourceSwitcher({ selected, onChange }) {
 }
 
 const gatewayPreference = 'biscuit-gateway-url';
+const pendingGatewayOrder = 'biscuit-gateway-pending-order';
 const defaultGateway = 'https://api.feiyuz123.com/v1';
 const passSiteUrl = 'https://biscuit.feiyuz123.com/pass';
 function lastGateway() {
@@ -201,6 +202,77 @@ const passTiers = [
   { plan_key: 'pro', price_usd: 7.4, cny: 49, limit_usd: 5.3, days: 30 },
   { plan_key: 'max', price_usd: 15, cny: 99, limit_usd: 11, days: 30 },
 ];
+const terminalClaimErrors = new Set([
+  '没有找到付款订单，或领取凭据无效。', '订单领取凭据格式不正确。', 'Biscuit 网关返回的领取状态不正确。',
+]);
+
+function validatePendingOrder(data) {
+  if (!data || typeof data !== 'object') return;
+  const { base_url, order_id, claim_secret, plan_key, provider, checkout_url, expires_at } = data;
+  const expires = typeof expires_at === 'string' ? Date.parse(expires_at) : NaN;
+  if (!passTiers.some(plan => plan.plan_key === plan_key) ||
+      typeof order_id !== 'string' || order_id.length !== 36 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(order_id) ||
+      typeof claim_secret !== 'string' || claim_secret.length !== 64 || !/^[a-f0-9]{64}$/.test(claim_secret) ||
+      !Number.isFinite(expires) || expires <= Date.now() ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(expires_at) ||
+      typeof base_url !== 'string' || base_url.length > 2048 || /[\s\\?#\x00-\x1f\x7f]/.test(base_url) ||
+      typeof checkout_url !== 'string' || checkout_url.length > 8192 || /[\s\\\x00-\x1f\x7f]/.test(checkout_url)) return;
+  const decodedCheckout = decodeURIComponent(checkout_url).toLowerCase();
+  if (base_url.toLowerCase().includes(claim_secret) || /biscuit_[a-f0-9]{64}/i.test(base_url) ||
+      decodedCheckout.includes(claim_secret) || decodedCheckout.includes('claim_secret') || /biscuit_[a-f0-9]{64}/.test(decodedCheckout)) return;
+  const hosts = provider === 'afdian' ? ['afdian.com'] :
+    provider === 'creem' ? ['creem.io', 'www.creem.io', 'checkout.creem.io'] : [];
+  if (!hosts.includes(/^https:\/\/([^/?#]+)/.exec(checkout_url)?.[1])) return;
+  const base = new URL(base_url);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+  const validHost = base.hostname.startsWith('[') || (base.hostname.length <= 253 &&
+    base.hostname.replace(/\.$/, '').split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)));
+  if ((base.protocol !== 'https:' && !(base.protocol === 'http:' && loopback)) || base.port === '0' ||
+      !validHost ||
+      !/^(?:\/[A-Za-z0-9_~-]+)*\/v1$/.test(base.pathname) ||
+      !/^https?:\/\/(?:\[[a-f0-9:]+\]|[a-z0-9.-]+)(?::\d+)?(?:\/[A-Za-z0-9_~-]+)*\/v1$/i.test(base_url)) return;
+  return { base_url, order_id, claim_secret, plan_key, provider, checkout_url, expires_at };
+}
+
+function clearPendingOrder(raw) {
+  try {
+    if (typeof raw === 'string' && localStorage.getItem(pendingGatewayOrder) === raw) localStorage.removeItem(pendingGatewayOrder);
+  } catch { /* Storage may be unavailable. */ }
+}
+
+function readPendingOrder() {
+  let raw;
+  try {
+    raw = localStorage.getItem(pendingGatewayOrder);
+    if (raw === null) return;
+    const data = JSON.parse(raw);
+    const order = validatePendingOrder(data);
+    if (order && Object.keys(data).length === Object.keys(order).length) return { order, raw };
+  } catch { /* Remove malformed data below. */ }
+  clearPendingOrder(raw);
+}
+
+// The backend can finish a claim after Settings closes. Keep its one-time reply
+// in renderer memory until the next Gateway mount can display it.
+const gatewayClaims = new WeakMap();
+function claimGatewayOrder(api, pending) {
+  const previous = gatewayClaims.get(api);
+  if (previous?.order === pending.order) return previous.promise;
+  const { base_url, order_id, claim_secret } = pending.order;
+  const claim = { order: pending.order, raw: pending.raw };
+  claim.promise = api.request('subscription', { action: 'gateway_order_claim', base_url, order_id, claim_secret })
+    .catch(() => null).then(result => {
+      if (gatewayClaims.get(api) === claim) {
+        if (result?.status === 'claimed' || result?.status === 'expired' || terminalClaimErrors.has(result?.error)) {
+          clearPendingOrder(claim.raw);
+          claim.complete = true;
+        } else gatewayClaims.delete(api);
+      }
+      return result;
+    });
+  gatewayClaims.set(api, claim);
+  return claim.promise;
+}
 const tierTitle = key => key[0].toUpperCase() + key.slice(1);
 function planPriceLabel(plan) {
   if (Number.isFinite(plan?.usd_cents)) return '$' + (plan.usd_cents / 100).toFixed(2);
@@ -270,6 +342,7 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
   const [offer, setOffer] = useState(null);
   const [tier, setTier] = useState('pro');
   const [checkoutStatus, setCheckoutStatus] = useState('');
+  const [checkoutUrl, setCheckoutUrl] = useState('');
   const [reveal, setReveal] = useState(null);
   const checkout = useRef(null);
   const savedSource = source === null
@@ -296,7 +369,7 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
         .then(result => {
           if (controller.signal.aborted) return;
           setOffer(result.error ? { input: checkoutBase } : { ...result, input: checkoutBase });
-          if (result.checkout_enabled) {
+          if (result.checkout_enabled && !checkout.current) {
             setTier(current => result.plans.find(plan => plan.plan_key === current && plan.checkout_available)?.plan_key ??
               result.plans.find(plan => plan.checkout_available)?.plan_key ?? current);
           }
@@ -308,21 +381,82 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [api, checkoutBase, trusted]);
 
-  useEffect(() => () => {
-    if (checkout.current) {
-      clearTimeout(checkout.current.timer);
-      checkout.current.controller.abort();
-    }
-  }, []);
-
-  function stopCheckout() {
+  function suspendCheckout() {
     const task = checkout.current;
     if (!task) return;
     checkout.current = null;
     clearTimeout(task.timer);
+    clearTimeout(task.expiryTimer);
     task.controller.abort();
-    setCheckoutStatus('');
+    return task;
   }
+
+  function finishCheckout(problem) {
+    const task = suspendCheckout();
+    clearPendingOrder(task?.raw);
+    if (task?.order && gatewayClaims.get(api)?.order === task.order) gatewayClaims.delete(api);
+    setCheckoutStatus('');
+    setCheckoutUrl('');
+    if (problem) onProblem(problem);
+  }
+
+  function pollOrder(task, message) {
+    const { controller, order } = task;
+    const expires = Date.parse(order.expires_at);
+    const expire = () => finishCheckout('付款订单已过期，请重新发起订阅。');
+    setCheckoutUrl(order.checkout_url);
+    setCheckoutStatus(message);
+    function scheduleExpiry() {
+      const remaining = expires - Date.now();
+      if (remaining <= 0) return expire();
+      task.expiryTimer = setTimeout(scheduleExpiry, Math.min(2_147_483_647, remaining));
+    }
+    async function poll() {
+      if (controller.signal.aborted) return;
+      const result = await claimGatewayOrder(api, task);
+      if (controller.signal.aborted) return;
+      if (result?.status === 'claimed') {
+        finishCheckout();
+        if (!result.token) return onProblem('此订单的兑换码已领取。');
+        if (result.active) {
+          setSource(result.active);
+          setActivated(true);
+          setReply({ base_url: result.base_url, quota: result.quota, models: result.models });
+          setBase(result.base_url);
+          if (token.current) token.current.value = '';
+          try { localStorage.setItem(gatewayPreference, result.base_url); } catch { /* Session only. */ }
+        }
+        if (result.activation_error) onProblem(result.activation_error);
+        setReveal({ ...result, plan_key: order.plan_key });
+        return;
+      }
+      if (result?.status === 'expired') return expire();
+      if (terminalClaimErrors.has(result?.error)) return finishCheckout(result.error);
+      setCheckoutStatus(result?.status === 'pending' ? '等待付款确认…' : '正在重试确认付款…');
+      task.timer = setTimeout(poll, 3000);
+    }
+    if (!gatewayClaims.get(api)?.complete) scheduleExpiry();
+    void poll();
+  }
+
+  useEffect(() => {
+    const saved = readPendingOrder();
+    if (!trusted) return;
+    const claim = gatewayClaims.get(api);
+    const pending = claim && (!saved || claim.raw === saved.raw) ? claim : saved;
+    if (pending) {
+      const { order, raw } = pending;
+      setBase(order.base_url);
+      setSource('');
+      setTier(order.plan_key);
+      const task = { order, raw, controller: new AbortController() };
+      checkout.current = task;
+      pollOrder(task, '正在确认上次付款订单…');
+    }
+    return () => { suspendCheckout(); };
+  }, [api, trusted]);
+
+  const reopenPayment = url => openExternal(api, url).catch(() => onProblem('无法打开付款页面，请重试。'));
 
   async function beginCheckout() {
     if (checkout.current) return;
@@ -337,51 +471,19 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
     setCheckoutStatus('正在打开付款页面…');
     const request = (action, data) => api.request('subscription', { action, ...data }, controller.signal);
     try {
-      const order = await request('gateway_order_create', { base_url: checkoutBase, plan_key: tier });
+      const result = await request('gateway_order_create', { base_url: checkoutBase, plan_key: tier });
       if (controller.signal.aborted) return;
-      if (order.error) {
-        onProblem(order.error);
-        stopCheckout();
-        return;
-      }
-      await openExternal(api, order.checkout_url);
-      if (controller.signal.aborted) return;
-      setCheckoutStatus('等待付款确认…');
-      const poll = async () => {
-        let result;
-        try {
-          result = await request('gateway_order_claim', { base_url: order.base_url,
-            order_id: order.order_id, claim_secret: order.claim_secret });
-        } catch { /* Retry transient request failures until expiration. */ }
-        if (controller.signal.aborted) return;
-        if (result?.status === 'claimed') {
-          stopCheckout();
-          if (!result.token) return onProblem('此订单的兑换码已领取。');
-          if (result.active) {
-            setSource(result.active);
-            setActivated(true);
-            setReply(result);
-            setBase(result.base_url);
-            if (token.current) token.current.value = '';
-            try { localStorage.setItem(gatewayPreference, result.base_url); } catch { /* Session only. */ }
-          }
-          if (result.activation_error) onProblem(result.activation_error);
-          setReveal({ ...order, ...result });
-          return;
-        }
-        if (result?.status === 'expired' || Date.now() > Date.parse(order.expires_at)) {
-          stopCheckout();
-          onProblem('付款订单已过期，请重新发起订阅。');
-          return;
-        }
-        setCheckoutStatus(result?.status === 'pending' ? '等待付款确认…' : '正在重试确认付款…');
-        task.timer = setTimeout(poll, 3000);
-      };
-      task.timer = setTimeout(poll, 3000);
+      if (result.error) return finishCheckout(result.error);
+      const order = validatePendingOrder(result);
+      if (order?.plan_key !== tier || order.base_url !== offerCurrent.base_url) throw new Error();
+      const raw = JSON.stringify(order);
+      try { localStorage.setItem(pendingGatewayOrder, raw); task.raw = raw; } catch { /* Continue in this panel. */ }
+      task.order = order;
+      void reopenPayment(order.checkout_url);
+      pollOrder(task, '等待付款确认…');
     } catch {
       if (!controller.signal.aborted) {
-        stopCheckout();
-        onProblem('无法打开付款页面，请重试。');
+        finishCheckout('无法打开付款页面，请重试。');
       }
     }
   }
@@ -395,7 +497,8 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
       </div>
       {checkoutStatus ? <div className="pass-checkout__waiting">
         <span role="status">{checkoutStatus}</span>
-        <button type="button" className="act" onClick={stopCheckout}>取消</button>
+        {checkoutUrl && <button type="button" className="act" onClick={() => reopenPayment(checkoutUrl)}>打开付款页面</button>}
+        <button type="button" className="act" onClick={() => finishCheckout()}>取消</button>
       </div> : <button type="button" className="act pass-checkout__start"
         disabled={locked || !offerCurrent || (checkoutEnabled && !tiers.some(plan => plan.plan_key === tier && plan.checkout_available))}
         onClick={beginCheckout}>立即订阅<ArrowUpRight size={14}/></button>}
