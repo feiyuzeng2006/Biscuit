@@ -150,9 +150,22 @@ function openConnections() {
     $("shelf-list").querySelector("[aria-current=true] button")?.focus();
   }
 }
+function openBiscuitPass() {
+  openConnections();
+  requestAnimationFrame(() => {
+    const tab = $("shelf-pane").querySelector("#model-source-gateway");
+    if (tab && tab.getAttribute("aria-selected") !== "true") tab.click();
+    requestAnimationFrame(() => {
+      const target = $("shelf-pane").querySelector("#gateway-token") || $("shelf-pane").querySelector("#model-source-gateway");
+      target?.scrollIntoView({ block: "center" });
+      if (target && !target.readOnly && !target.disabled) target.focus();
+    });
+  });
+}
 function openNavigator() { studio?.open("find"); }
 $("find-code").onclick = openNavigator;
 $("open-delivery").onclick = () => studio?.open("delivery");
+$("open-pass").onclick = openBiscuitPass;
 $("mode").onclick = () => send({ op: "cycle_mode" });
 $("shelf-close").onclick = () => showShelf(false);
 $("plan-hint").querySelector("button").onclick = () => DESKTOP.core.invoke("open_url", {
@@ -3561,12 +3574,20 @@ function openModels(on) {
   menu.list.tabIndex = -1;
   menu.foot = document.createElement("p");
   menu.foot.className = "models__foot";
+  const actions = document.createElement("div");
+  actions.className = "models__actions";
+  const passBtn = document.createElement("button");
+  passBtn.className = "manage-connections";
+  passBtn.type = "button";
+  passBtn.textContent = "Biscuit 订阅";
+  passBtn.onclick = openBiscuitPass;
   const manage = document.createElement("button");
   manage.className = "manage-connections";
   manage.type = "button";
   manage.textContent = "管理模型与订阅…";
   manage.onclick = openConnections;
-  card.append(menu.box, menu.list, menu.foot, manage);
+  actions.append(passBtn, manage);
+  card.append(menu.box, menu.list, menu.foot, actions);
   modelsEl.append(card);
   send({ op: "models" });
   drawModelsList();

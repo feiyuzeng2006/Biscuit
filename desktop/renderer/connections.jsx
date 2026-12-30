@@ -186,8 +186,10 @@ function SourceSwitcher({ selected, onChange }) {
 }
 
 const gatewayPreference = 'biscuit-gateway-url';
+const defaultGateway = 'https://api.feiyuz123.com/v1';
+const passSiteUrl = 'https://biscuit.feiyuz123.com/pass';
 function lastGateway() {
-  try { return localStorage.getItem(gatewayPreference) || ''; } catch { return ''; }
+  try { return localStorage.getItem(gatewayPreference) || defaultGateway; } catch { return defaultGateway; }
 }
 
 const usd = new Intl.NumberFormat('zh-CN', {
@@ -195,20 +197,25 @@ const usd = new Intl.NumberFormat('zh-CN', {
 });
 const quotaStatus = { active: '有效', expired: '已到期', revoked: '已吊销', exhausted: '额度已用完' };
 
-function Gateway({ models, run, locked, close }) {
+function Gateway({ api, models, run, locked, close, onProblem }) {
   const saved = models.filter(row => row.plan === 'biscuit-gateway');
   const [base, setBase] = useState(lastGateway);
   const [source, setSource] = useState(null);
   const token = useRef(null);
   const [activated, setActivated] = useState(false);
   const [reply, setReply] = useState(null);
+  const [filter, setFilter] = useState('');
   const savedSource = source === null
     ? saved.find(row => row.base_url === base && row.using) || saved.find(row => row.base_url === base)
-      || (base ? null : saved.find(row => row.using) || saved[0])
+      || saved.find(row => row.using) || saved[0] || null
     : saved.find(row => row.name === source);
   const fields = () => savedSource ? { source: savedSource.name } : { base_url: base.trim(), key: token.current.value.trim() };
-  function clear() { setReply(null); setActivated(false); }
+  function clear() { setReply(null); setActivated(false); setFilter(''); }
   const quota = reply?.quota;
+  const query = filter.trim().toLowerCase();
+  const visibleModels = reply?.models?.length
+    ? (query ? reply.models.filter(m => m.id.toLowerCase().includes(query) || m.label.toLowerCase().includes(query)) : reply.models)
+    : [];
 
   return <>
     <form className="plan-form" onSubmit={async event => {
@@ -223,7 +230,7 @@ function Gateway({ models, run, locked, close }) {
         try { localStorage.setItem(gatewayPreference, result.base_url); } catch { /* Session only. */ }
       }
     }}>
-      <p>使用 Biscuit 订阅网关统一提供的多款主流编程模型，一份额度随时切换。</p>
+      <p>粘贴 Biscuit Pass 兑换码即可共用 DeepSeek、Kimi、GLM、Qwen、MiniMax、Grok 全系模型。</p>
       {!!saved.length && <label>订阅配置
         <select aria-label="订阅配置" value={savedSource?.name || ''} disabled={locked} onChange={event => {
           setSource(event.target.value); token.current.value = ''; clear();
@@ -232,19 +239,24 @@ function Gateway({ models, run, locked, close }) {
           {saved.map(row => <option key={row.name}>{row.name}</option>)}
         </select>
       </label>}
+      <label>订阅 Token
+        <input id="gateway-token" ref={token} type="password" autoComplete="off" spellCheck="false" maxLength={4096}
+          required={!savedSource} readOnly={!!savedSource}
+          placeholder={savedSource ? '已保存在本机' : '粘贴订阅 Token（biscuit_...）'}
+          disabled={locked} onChange={clear}/>
+      </label>
       <label>网关地址
         <input type="url" autoComplete="off" spellCheck="false" required maxLength={2048}
-          placeholder="https://api.example.com/v1" value={savedSource?.base_url || base}
+          placeholder={defaultGateway} value={savedSource?.base_url || base}
           disabled={locked} readOnly={!!savedSource}
           onChange={event => { setBase(event.target.value); token.current.value = ''; clear(); }}/>
       </label>
-      <label>订阅 Token
-        <input ref={token} type="password" autoComplete="off" spellCheck="false" maxLength={4096}
-          required={!savedSource} readOnly={!!savedSource}
-          placeholder={savedSource ? '已保存在本机' : '粘贴订阅 Token'}
-          disabled={locked} onChange={clear}/>
-      </label>
-      <button className="primary" disabled={locked} type="submit"><RefreshCw size={14}/>读取模型与额度</button>
+      <div className="gateway-actions">
+        <button className="primary" disabled={locked} type="submit"><RefreshCw size={14}/>读取模型与额度</button>
+        <button type="button" className="usage-link" onClick={() =>
+          openExternal(api, passSiteUrl).catch(() => onProblem?.('无法打开 Biscuit Pass 页面。'))
+        }>了解 Biscuit Pass<ArrowUpRight size={14}/></button>
+      </div>
     </form>
     {quota && <dl className="gateway-quota" aria-label="订阅额度">
       <div><dt>套餐</dt><dd>{quota.plan}</dd></div>
@@ -252,29 +264,35 @@ function Gateway({ models, run, locked, close }) {
       <div><dt>状态</dt><dd>{quotaStatus[quota.status]}</dd></div>
       <div><dt>到期时间</dt><dd><time dateTime={quota.expires_at}>{new Date(quota.expires_at).toLocaleString('zh-CN')}</time></dd></div>
     </dl>}
-    {reply?.models?.length ? <div className="gateway-catalog" aria-label="网关模型">
-      {reply.models.map(model => {
-        const active = models.some(row => row.plan === 'biscuit-gateway' && row.base_url === reply.base_url &&
-          row.model === model.id && row.using);
-        return <button className="catalog-model" disabled={locked} type="button" key={model.id}
-          aria-pressed={active} onClick={async () => {
-            const result = await run('gateway_activate', { ...fields(), model: model.id });
-            if (result?.active) {
-              setSource(result.active);
-              if (token.current) token.current.value = '';
-              setActivated(true);
-            }
-          }}>
-          <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}
-            <small>{[
-              model.limit && '上下文 ' + model.limit.toLocaleString('zh-CN'),
-              model.vision && '支持图片', model.tools && '支持工具',
-            ].filter(Boolean).join(' · ')}</small>
-          </span>
-          {active ? <span className="using"><Check size={14}/>使用中</span> : <ChevronRight size={16}/>}
-        </button>;
-      })}
-    </div> : quota?.status === 'active' && <p>此订阅当前没有可用模型。</p>}
+    {reply?.models?.length ? <>
+      {reply.models.length > 8 && <input className="gateway-filter" type="search" aria-label="筛选网关模型"
+        placeholder={`搜索 ${reply.models.length} 个可用模型（如 glm-5.4 / deepseek / qwen4 / kimi / grok）`}
+        spellCheck="false" autoComplete="off" value={filter} onChange={event => setFilter(event.target.value)}/>}
+      <div className="gateway-catalog" aria-label="网关模型">
+        {visibleModels.map(model => {
+          const active = models.some(row => row.plan === 'biscuit-gateway' && row.base_url === reply.base_url &&
+            row.model === model.id && row.using);
+          return <button className="catalog-model" disabled={locked} type="button" key={model.id}
+            aria-pressed={active} onClick={async () => {
+              const result = await run('gateway_activate', { ...fields(), model: model.id });
+              if (result?.active) {
+                setSource(result.active);
+                if (token.current) token.current.value = '';
+                setActivated(true);
+              }
+            }}>
+            <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}
+              <small>{[
+                model.limit && '上下文 ' + model.limit.toLocaleString('zh-CN'),
+                model.vision && '支持图片', model.tools && '支持工具',
+              ].filter(Boolean).join(' · ')}</small>
+            </span>
+            {active ? <span className="using"><Check size={14}/>使用中</span> : <ChevronRight size={16}/>}
+          </button>;
+        })}
+        {!visibleModels.length && <p className="small-note">没有匹配的模型。</p>}
+      </div>
+    </> : quota?.status === 'active' && <p>此订阅当前没有可用模型。</p>}
     {activated && <button type="button" className="act gateway-return" onClick={close}>回到对话 <kbd>Esc</kbd></button>}
   </>;
 }
@@ -396,7 +414,7 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
                 <PlanForm plans={data.plans} save={fields => run('save', fields)} locked={locked}
                   run={run} catalogs={catalogs} clear={() => setProblem('')}/> :
                 trusted && !active && <button className="act" onClick={() => run('list')}>重新读取套餐</button>)}
-              {source === 'gateway' && <Gateway {...{ models, run, locked }} close={api.closeSettings}/>}
+              {source === 'gateway' && <Gateway {...{ api, models, run, locked }} close={api.closeSettings} onProblem={setProblem}/>}
               {source === 'custom' && trusted && <ModelEditor api={api} name="" locked={locked}/>}
             </div>
           </section>

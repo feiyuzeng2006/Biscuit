@@ -242,6 +242,13 @@
 .saved-row .account-head > .act { padding-inline: 6px; }
 .gateway-return { margin-top: 8px; }
 .gateway-return kbd { color: var(--muted); font-family: var(--font-mono); }
+.gateway-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.gateway-actions .usage-link { margin-top: 0; }
+.gateway-filter { width: 100%; margin-bottom: 10px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
+.gateway-filter:focus { outline: none; border-color: var(--ink); }
+.models__actions { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); }
+.models__actions .manage-connections { border-top: 0; }
+.models__actions .manage-connections + .manage-connections { border-left: 1px solid var(--line); }
 .saved-row + .saved-row, .gateway-catalog .catalog-model + .catalog-model { border-top: 1px solid var(--line); }
 .gateway-quota { margin: 16px 0; padding: 8px 0; border-block: 1px solid var(--line); }
 .gateway-quota > div { display: grid; grid-template-columns: 6rem 1fr; gap: 8px; padding-block: 3px; }
