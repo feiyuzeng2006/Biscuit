@@ -236,7 +236,7 @@ export function BiscuitPass({ api, models, status, trusted, visible }) {
     openPayment(api, url).catch(() => setProblem('无法打开付款页面，请重试。'));
   }
 
-  function pollOrder(task, message) {
+  function pollOrder(task, message, delay = 0) {
     const { controller, order } = task;
     const { base_url, order_id, claim_secret, plan_key, checkout_url } = order;
     const update = (text, paid = false) => setCheckoutStatus({ text, plan: plan_key, url: paid ? '' : checkout_url });
@@ -265,7 +265,8 @@ export function BiscuitPass({ api, models, status, trusted, visible }) {
         result?.status === 'pending' ? '等待付款确认…' : '正在重试确认付款…', task.paid);
       task.timer = setTimeout(poll, 3000);
     }
-    void poll();
+    if (delay > 0) task.timer = setTimeout(poll, delay);
+    else void poll();
   }
 
   useEffect(() => {
@@ -302,7 +303,7 @@ export function BiscuitPass({ api, models, status, trusted, visible }) {
       task.raw = writePendingOrder(order);
       task.order = order;
       reopenPayment(order.checkout_url);
-      pollOrder(task, '等待付款确认…');
+      pollOrder(task, '等待付款确认…', 3000);
     } catch {
       if (!controller.signal.aborted) finishCheckout('无法创建付款订单，请重试。');
     }
