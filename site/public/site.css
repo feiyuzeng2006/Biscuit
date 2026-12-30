@@ -459,8 +459,10 @@ code, pre, kbd, .mono {
 .pass-brand span { font: 600 16.5px/1.2 var(--font-title); letter-spacing: -0.015em; }
 .pass-tier { font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--c-muted); }
 .pass-mid { display: flex; align-items: baseline; gap: 12px; }
+.pass-allowance { display: inline-flex; align-items: baseline; gap: 7px; }
 .pass-quota { font: 500 38px/1 var(--font-title); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; color: var(--c-ink); }
 .pass-sub { font-size: 13px; color: var(--c-muted); }
+.pass-card-hint { display: none; }
 .pass-bot { padding-top: 14px; border-top: 1px solid var(--c-line); display: flex; align-items: center; }
 .pass-models { font-size: 11.5px; color: var(--c-muted); letter-spacing: -0.01em; white-space: nowrap; }
 .card-back { transform: rotateY(180deg); align-items: center; justify-content: center; }
@@ -864,9 +866,45 @@ code, pre, kbd, .mono {
   .plan-row, .model-row, .point-list li { grid-template-columns: 1fr; gap: 6px; }
   .ledger-grid { grid-template-columns: 1fr; }
   .site-tool--text { padding: 0 7px; font-size: 13.5px; }
-  .card-face { padding: 20px 20px 18px; }
-  .pass-quota { font-size: 30px; }
-  .pass-models { font-size: 10.5px; }
+  [data-page="pass"] .blog-site { padding-top: 18px; }
+  [data-page="pass"] .site-bar { flex-wrap: wrap; gap: 6px 12px; }
+  [data-page="pass"] .site-tools { flex-wrap: wrap; }
+  [data-page="pass"] .site-tool { min-height: 44px; }
+  .hero--pass { padding: 24px 0 28px; }
+  .hero--pass .hero-lead { font-size: 15px; line-height: 1.65; }
+  #pass-frame { margin-top: 20px; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  #pass-frame .pass-showcase-bar { display: block; padding: 0; }
+  #pass-frame .pass-tier-nav {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  #pass-frame .underline-tab { min-height: 44px; }
+  #pass-frame .card-stage { min-height: 190px; -webkit-tap-highlight-color: transparent; }
+  #pass-frame .card-tilt { transform: none; }
+  #pass-frame.is-entering .card-enter,
+  #pass-frame.is-entering .card-flipper,
+  #pass-frame.is-entering .card-sweep { animation: none; }
+  #pass-frame .card-face {
+    padding: clamp(14px, 4vw, 23px);
+    box-shadow: 0 2px 0 var(--c-edge), 0 12px 24px -14px var(--c-shadow-b),
+      inset 0 1px 0 var(--c-rim-top);
+  }
+  #pass-frame .pass-mid { display: grid; gap: 5px; }
+  #pass-frame .pass-quota { font-size: clamp(30px, 9vw, 38px); }
+  #pass-frame .pass-bot { padding-top: 8px; }
+  #pass-frame .pass-models { font-size: 11px; line-height: 1.4; white-space: normal; }
+  #pass-frame .pass-watermark { width: 52%; height: auto; }
+  .pass-card-hint {
+    display: block;
+    margin: 0;
+    color: var(--muted);
+    text-align: center;
+    font: 400 12px/1.5 var(--font-ui);
+  }
+  .ledger-checkout .btn-solid { min-height: 44px; }
+  [data-page="pass"] .field input { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

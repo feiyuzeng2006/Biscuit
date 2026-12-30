@@ -254,7 +254,7 @@
       });
       document.getElementById("p-tier").textContent = plan.tier;
       document.getElementById("p-quota").textContent = `$${plan.usd.toFixed(2)}`;
-      document.getElementById("p-sub").textContent = `$${plan.priceUsd.toFixed(2)} · 30d`;
+      document.getElementById("p-sub").textContent = `$${plan.priceUsd.toFixed(2)} 实付 / 30 天`;
 
       const priceCny = plan.priceUsd * usdCny;
       const upstreamCny = plan.usd * usdCny;
@@ -322,6 +322,7 @@
       const plan = PLANS[planKey];
       const card = stage.cloneNode(true);
       for (const element of [card, ...card.querySelectorAll("[id]")]) element.removeAttribute("id");
+      card.removeAttribute("aria-describedby");
       card.dataset.tier = planKey;
       card.dataset.flipped = "false";
       card.setAttribute("aria-pressed", "false");
@@ -329,7 +330,7 @@
       card.removeAttribute("style");
       card.querySelector(".pass-tier").textContent = plan.tier;
       card.querySelector(".pass-quota").textContent = "$" + amount.toFixed(2);
-      card.querySelector(".pass-sub").textContent = `$${plan.priceUsd.toFixed(2)} · 30d`;
+      card.querySelector(".pass-price-note").textContent = `$${plan.priceUsd.toFixed(2)} 实付 / 30 天`;
       const turn = card.querySelector(".card-flipper");
       const finish = () => revealCard.classList.remove("is-entering");
       const flip = () => {

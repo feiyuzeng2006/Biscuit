@@ -57,7 +57,7 @@
             </div>
           </div>
 
-          <div class="card-stage" id="card-stage" data-tier="pro" data-flipped="false" role="button" tabindex="0" aria-pressed="false" aria-description="点击翻转卡片">
+          <div class="card-stage" id="card-stage" data-tier="pro" data-flipped="false" role="button" tabindex="0" aria-pressed="false" aria-label="翻转 Biscuit Pass 卡片" aria-describedby="pass-card-details">
             <div class="card-enter">
               <div class="card-tilt" id="card-tilt">
                 <div class="card-flipper">
@@ -81,9 +81,12 @@
                       <span class="pass-tier mono" id="p-tier">Pro</span>
                     </div>
 
-                    <div class="pass-mid">
-                      <span class="pass-quota" id="p-quota">$5.30</span>
-                      <span class="pass-sub mono" id="p-sub">$7.40 · 30d</span>
+                    <div class="pass-mid" id="pass-card-details" aria-live="polite" aria-atomic="true">
+                      <span class="pass-allowance">
+                        <span class="pass-quota" id="p-quota">$5.30</span>
+                        <span class="pass-sub">模型额度</span>
+                      </span>
+                      <span class="pass-sub pass-price-note mono" id="p-sub">$7.40 实付 / 30 天</span>
                     </div>
 
                     <div class="pass-bot">
@@ -102,6 +105,7 @@
               </div>
             </div>
           </div>
+          <p class="pass-card-hint" aria-hidden="true">轻触卡片可翻面</p>
         </div>
       </header>
 
