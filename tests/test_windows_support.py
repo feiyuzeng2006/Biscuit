@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from feiyu import codemap, tools
+from feiyu import codemap, tools, verification
 
 
 class ShellPaths(unittest.TestCase):
@@ -39,3 +39,17 @@ class ShellPaths(unittest.TestCase):
             subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=root, check=True)
             result = codemap.CodeMap(root).search('use_model', 10)
             self.assertTrue(any(row.get('path') == 'sample.py' for row in result.get('rows', [])), result)
+
+    def test_verification_reads_nested_files_without_git(self):
+        with tempfile.TemporaryDirectory(prefix='feiyu-no-git-') as directory:
+            root = Path(directory)
+            (root / 'src').mkdir()
+            source = root / 'src' / 'sample.py'
+            source.write_text('value = 1\n', encoding='utf-8')
+            first = verification.fingerprint(root, root, {})
+            self.assertIsNotNone(first['digest'], first['reason'])
+            self.assertEqual(first['files'], 1)
+            source.write_text('value = 2\n', encoding='utf-8')
+            second = verification.fingerprint(root, root, {})
+            self.assertIsNotNone(second['digest'], second['reason'])
+            self.assertNotEqual(first['digest'], second['digest'])

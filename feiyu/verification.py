@@ -3,6 +3,7 @@
 No output parser grants a pass. Fingerprints are observations, not snapshots of
 external services, ignored dependencies or transient external write/restore cycles.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -46,6 +47,25 @@ def _secure_open(path):
             os.close(fd)
             fd = nxt
         return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _directory_entries(folder):
+    if os.name == 'nt':
+        from .windows_storage import guard
+        # Windows scandir needs a path. Keep its ancestry pinned while reading.
+        with guard(folder), os.scandir(folder) as entries:
+            yield entries
+        return
+
+    fd = _secure_open(folder)
+    try:
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise ValueError('directory changed')
+        with os.scandir(fd) as entries:
+            yield entries
     finally:
         os.close(fd)
 
@@ -184,24 +204,21 @@ def fingerprint(root, cwd, config, *, max_files=MAX_FILES, max_bytes=MAX_BYTES,
             else:
                 paths = []
                 def walk(folder):
-                    fd = _secure_open(folder)
-                    try:
-                        if not stat.S_ISDIR(os.fstat(fd).st_mode):
-                            raise ValueError('directory changed')
-                        for name in sorted(os.listdir(fd)):
+                    with _directory_entries(folder) as entries:
+                        for entry in sorted(entries, key=lambda entry: entry.name):
                             check()
-                            if name == '.git':
+                            if entry.name == '.git':
                                 continue
-                            p = folder / name
-                            st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                            p = folder / entry.name
+                            st = entry.stat(follow_symlinks=False)
+                            if getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                raise ValueError('reparse point refused')
                             if stat.S_ISDIR(st.st_mode):
                                 walk(p)
                             else:
                                 paths.append(str(p.relative_to(root)))
                                 if len(paths) > max_files:
                                     raise ValueError('file budget exceeded')
-                    finally:
-                        os.close(fd)
                 walk(root)
             if len(paths) > max_files:
                 raise ValueError('file budget exceeded')
