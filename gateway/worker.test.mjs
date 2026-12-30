@@ -380,3 +380,25 @@ test('vendor wildcards expand latest catalog models cleanly and allow OpenRouter
   }), env);
   assert.equal(denied.status, 403);
 });
+
+test('fx endpoint returns live USD/CNY rate with CORS and caches result', async t => {
+  const DB = sqliteLedger();
+  t.after(() => DB.close());
+  let hits = 0;
+  const app = createWorker(async (url) => {
+    hits++;
+    assert.match(url, /frankfurter/);
+    return Response.json({ base: 'USD', date: '2026-12-29', rates: { CNY: 6.6726 } });
+  });
+  const env = { DB, CORS_ORIGIN: 'https://biscuit.feiyuz123.com' };
+  const res1 = await app.fetch(new Request('http://localhost/v1/fx', {
+    headers: { origin: 'https://biscuit.feiyuz123.com' },
+  }), env);
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get('access-control-allow-origin'), 'https://biscuit.feiyuz123.com');
+  const data = await res1.json();
+  assert.equal(data.rate, 6.6726);
+  assert.equal(data.live, true);
+  await app.fetch(new Request('http://localhost/v1/fx'), env);
+  assert.equal(hits, 1);
+});

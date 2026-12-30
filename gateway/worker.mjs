@@ -387,13 +387,52 @@ async function completion(request, row, allowed, loadCatalog, db, env, fetcher, 
   return json(payload);
 }
 
+const fxPrimary = 'https://api.frankfurter.dev/v1/latest?base=USD&symbols=CNY';
+const fxBackup = 'https://open.er-api.com/v6/latest/USD';
+const fallbackUsdCny = 6.68;
+
+function fxLoader(fetcher) {
+  let cached;
+  return async () => {
+    if (cached && cached.until > Date.now()) return cached.data;
+    const sources = [
+      {
+        url: fxPrimary, name: 'ECB',
+        parse: d => ({ rate: Number(d?.rates?.CNY), date: typeof d?.date === 'string' ? d.date : '' }),
+      },
+      {
+        url: fxBackup, name: 'open.er-api',
+        parse: d => ({
+          rate: Number(d?.rates?.CNY),
+          date: typeof d?.time_last_update_utc === 'string' ? new Date(d.time_last_update_utc).toISOString().slice(0, 10) : '',
+        }),
+      },
+    ];
+    for (const src of sources) {
+      try {
+        const res = await fetcher(src.url, { signal: AbortSignal.timeout(5_000), redirect: 'manual' });
+        if (!res.ok) { await res.body?.cancel().catch(() => {}); continue; }
+        const body = await readJson(res.body, 65_536, Error('FX size limit'));
+        const { rate, date } = src.parse(body);
+        if (Number.isFinite(rate) && rate > 3 && rate < 15) {
+          const data = { base: 'USD', quote: 'CNY', rate: Number(rate.toFixed(4)), date, source: src.name, live: true };
+          cached = { data, until: Date.now() + 4 * 3600_000 };
+          return data;
+        }
+      } catch { /* try next source */ }
+    }
+    return { base: 'USD', quote: 'CNY', rate: fallbackUsdCny, date: '', source: 'fallback', live: false };
+  };
+}
+
 export function createWorker(fetcher = (...args) => fetch(...args)) {
   const loadCatalog = catalog(fetcher);
+  const loadFx = fxLoader(fetcher);
   return {
     async fetch(request, env, ctx) {
       const path = new URL(request.url).pathname;
-      const quotaRoute = path === '/v1/quota' && ['GET', 'OPTIONS'].includes(request.method);
-      const cors = quotaRoute ? quotaCors(request, env) : {};
+      const publicCorsRoute = (path === '/v1/quota' || path === '/v1/fx') && ['GET', 'OPTIONS'].includes(request.method);
+      const cors = publicCorsRoute ? quotaCors(request, env) : {};
       try {
         const allowed = env.ALLOWED_MODELS === undefined ? defaultModels :
           [...new Set(env.ALLOWED_MODELS.split(',').map(id => id.trim()).filter(id => allowedRule.test(id)))];
@@ -403,8 +442,19 @@ export function createWorker(fetcher = (...args) => fetch(...args)) {
           if (!await adminAuthorized(request, env.ADMIN_SECRET)) fail(401, '管理员凭据无效。');
           return await manage(request, db, path, allowed, now);
         }
-        if (path === '/v1/quota' && request.method === 'OPTIONS') {
+        if ((path === '/v1/quota' || path === '/v1/fx') && request.method === 'OPTIONS') {
           return new Response(null, { status: 204, headers: { 'cache-control': 'no-store', ...cors } });
+        }
+        if (path === '/v1/fx' && request.method === 'GET') {
+          const data = await loadFx();
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': data.live ? 'public, max-age=1800' : 'no-store',
+              ...cors,
+            },
+          });
         }
         if (!['/v1/quota', '/v1/models', '/v1/chat/completions'].includes(path)) fail(404, '未找到此网关接口。');
         const row = await db.find(bearer(request));

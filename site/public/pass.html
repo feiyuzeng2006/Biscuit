@@ -148,20 +148,20 @@
         <div class="ledger" aria-live="polite">
           <div class="ledger-head">
             <span id="ledger-title">主力档 · Pro（¥49 / 30 天）费用构成</span>
-            <span class="mono" id="ledger-rate">参考汇率 1 USD ≈ ¥7.25</span>
+            <span class="mono" id="ledger-rate">正在同步实时汇率…</span>
           </div>
           <div class="ledger-bar" aria-hidden="true">
-            <span class="ledger-bar-upstream" id="bar-upstream" style="width: 78.4%"></span>
-            <span class="ledger-bar-service" id="bar-service" style="width: 21.6%"></span>
+            <span class="ledger-bar-upstream" id="bar-upstream" style="width: 72.2%"></span>
+            <span class="ledger-bar-service" id="bar-service" style="width: 27.8%"></span>
           </div>
           <dl class="ledger-grid">
             <div>
               <dt>上游模型额度（实扣）</dt>
-              <dd class="mono" id="ledger-upstream">$5.30 ≈ ¥38.43（78.4%）</dd>
+              <dd class="mono" id="ledger-upstream">$5.30 ≈ ¥35.40（72.2%）</dd>
             </div>
             <div>
               <dt>直连节点、支付通道与维护费</dt>
-              <dd class="mono" id="ledger-service">¥10.57（21.6%）</dd>
+              <dd class="mono" id="ledger-service">¥13.60（27.8%）</dd>
             </div>
             <div>
               <dt>折合每 $1 实付</dt>
@@ -308,7 +308,7 @@
           <details open>
             <summary>服务维护费包含什么？</summary>
             <p>
-              以页面参考汇率折算，轻量档、主力档、重度档分别约有 76%、78%、81% 用于上游模型额度，其余约 24%、22%、19% 用于网关运维、支付和汇率波动。购卡后到账的美元额度固定。
+              页面上方实时拉取美元兑人民币汇率并自动换算占比。除固定到账的美元模型额度外，其余部分用于网关运维、跨境支付手续费与汇率波动缓冲。购卡后到账的美元额度固定不变。
             </p>
           </details>
           <details>

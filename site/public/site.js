@@ -2,7 +2,11 @@
 (() => {
   "use strict";
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  const USD_CNY = 7.25;
+  const FX_ENDPOINT = "https://api.feiyuz123.com/v1/fx";
+  let usdCny = 6.68;
+  let fxDate = "";
+  let fxLive = false;
+  let activePlanKey = "pro";
 
   const PLANS = {
     starter: { tier: "Starter", title: "轻量档 · Starter（¥19 / 30 天）费用构成", cny: 19, usd: 2 },
@@ -217,6 +221,7 @@
     function selectPlan(key, animateCard = false) {
       const plan = PLANS[key];
       if (!plan) return;
+      activePlanKey = key;
       stage.dataset.tier = key;
       cardTierBtns.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cardTier === key)));
       rows.forEach((row) => {
@@ -228,11 +233,17 @@
       document.getElementById("p-quota").textContent = `$${plan.usd.toFixed(2)}`;
       document.getElementById("p-sub").textContent = `¥${plan.cny} · 30d`;
 
-      const upstreamFen = Math.round(Math.round(plan.usd * 100) * Math.round(USD_CNY * 100) / 100);
+      const upstreamFen = Math.round(plan.usd * usdCny * 100);
       const upstreamCny = upstreamFen / 100;
-      const serviceCny = (plan.cny * 100 - upstreamFen) / 100;
-      const upstreamPct = upstreamFen / plan.cny;
-      const servicePct = 100 - upstreamPct;
+      const serviceCny = Math.max(0, plan.cny * 100 - upstreamFen) / 100;
+      const upstreamPct = Math.min(99, (upstreamCny / plan.cny) * 100);
+      const servicePct = Math.max(1, 100 - upstreamPct);
+      const rateEl = document.getElementById("ledger-rate");
+      if (rateEl) {
+        rateEl.textContent = fxLive
+          ? `实时汇率 1 USD = ¥${usdCny.toFixed(4)}${fxDate ? `（${fxDate}）` : ""}`
+          : `参考汇率 1 USD ≈ ¥${usdCny.toFixed(2)}`;
+      }
       document.getElementById("ledger-title").textContent = plan.title;
       document.getElementById("bar-upstream").style.width = `${upstreamPct.toFixed(1)}%`;
       document.getElementById("bar-service").style.width = `${servicePct.toFixed(1)}%`;
@@ -243,6 +254,24 @@
       document.getElementById("ledger-unit").textContent = `¥${(plan.cny / plan.usd).toFixed(2)} / USD`;
       if (animateCard) replayCard();
     }
+
+    // Fetch real-time USD/CNY rate via our gateway (no proxy needed in mainland China)
+    fetch(FX_ENDPOINT, {
+      headers: { Accept: "application/json" },
+      credentials: "omit", referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(6_000),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const rate = Number(data?.rate);
+        if (Number.isFinite(rate) && rate > 3 && rate < 15) {
+          usdCny = rate;
+          fxDate = typeof data.date === "string" ? data.date : "";
+          fxLive = Boolean(data.live);
+          selectPlan(activePlanKey, false);
+        }
+      })
+      .catch(() => {});
 
     function flipCard() {
       if (frame?.classList.contains("is-entering")) {
