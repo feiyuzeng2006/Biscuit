@@ -84,7 +84,7 @@ TERMINAL_ONLY = {
     # 0.63.0 起桌面端的设置面板里能加能改（它不监听端口），但**斜杠命令这条路照旧不给**：
     # `/key` 是交互式逐项问的，那套 prompt_toolkit 在这儿根本跑不起来
     "/key": "这条命令要在终端里逐项问你，没法在窗口里跑 "
-            "桌面端请到「设置 → 通用 → 模型」里加和改；终端里敲 /key add ",
+            "桌面端请到「设置 → 模型与订阅」里加和改；终端里敲 /key add ",
     "/theme": "主题换的是终端的配色和记号，网页端用的是自己那套样式，切了没有意义 ",
     "/exit": "关掉这个标签页就行 要停掉服务回终端按 ctrl-c ",
 }
@@ -562,9 +562,15 @@ class Server:
         accounts = self._accounts()
         for name, one in keys.load().items():
             linked = accounts.get(one.get("account"), {}) if one.get("kind") == "chatgpt" else {}
+            base = one.get("base_url") or ""
+            try:
+                if base:
+                    providers.validate_api_base(base, one.get("key") or "")
+            except providers.InvalidAPIBase:
+                base = ""
             rows.append({
                 "name": name, "kind": one.get("kind") or "openai",
-                "base_url": one.get("base_url") or "", "model": one.get("model") or "",
+                "base_url": base, "model": one.get("model") or "",
                 "vision": bool(one.get("vision")),
                 "max_tokens": one.get("max_tokens") or "",
                 "limit": one.get("limit") or "",
@@ -608,6 +614,13 @@ class Server:
             self.proto.send("note", level="error", text="这是条新配置，API key 不能空 ")
             return
 
+        if len(key) > 4096 or any(not 33 <= ord(char) <= 126 for char in key):
+            self.proto.send("note", level="error", text="API key 格式不正确。")
+            return
+        if any(value == key or len(key) >= 8 and key in value for value in (name, model)):
+            self.proto.send("note", level="error", text="配置名称和模型 ID 不能包含 API key。")
+            return
+
         def merged(field, cast=None):
             """**没带这个字段 = 不动原来的**，带了（哪怕是空）才算改
 
@@ -622,8 +635,15 @@ class Server:
             return cast(got) if cast else got
 
         try:
+            base_url = merged("base_url")
+            if base_url:
+                providers.validate_api_base(base_url, key)
+        except ValueError as exc:
+            self.proto.send("note", level="error", text=str(exc))
+            return
+        try:
             keys.add(name,
-                     base_url=merged("base_url"),
+                     base_url=base_url,
                      model=model, key=key,
                      kind=kind,
                      price=(self.price_dict(row.get("price"), old.get("price"))
@@ -631,8 +651,8 @@ class Server:
                      vision=bool(row.get("vision", old.get("vision"))),
                      max_tokens=merged("max_tokens"),
                      limit=merged("limit"))
-        except (TypeError, ValueError) as exc:
-            self.proto.send("note", level="error", text="存不下：%s" % exc)
+        except (TypeError, ValueError):
+            self.proto.send("note", level="error", text="无法保存模型，请检查输出上限、上下文和价格。")
             return
         # **改的是正在用的那条就得重建后端**（0.47.5：配置写盘了，活着的实例没跟上）
         # 清单原来是空的也要建 —— 加完第一条不该还要再选一次

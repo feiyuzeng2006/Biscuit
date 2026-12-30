@@ -223,8 +223,10 @@ ipcMain.handle('feiyu:command', async (event, command, args = {}) => {
     case 'client_resize': return clients.resize(args.id, dimensions(args));
     case 'client_stop': return clients.stop(args.id);
     case 'open_url': {
-      const url = new URL(args.url);
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('只允许 http/https 链接');
+      const url = typeof args.url === 'string' && args.url.length <= 8192 ? URL.parse(args.url) : null;
+      if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('只允许打开不含登录凭据的 http/https 链接');
+      }
       return shell.openExternal(url.href);
     }
     case 'notify':
@@ -286,7 +288,8 @@ win.on('resize', refreshTitleOverlay);
 win.on('maximize', () => emit('feiyu://window-maximized', true));
 win.on('unmaximize', () => emit('feiyu://window-maximized', false));
 win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-win.webContents.on('will-navigate', event => event.preventDefault());
+win.webContents.on('will-frame-navigate', event => event.preventDefault());
+win.webContents.on('will-redirect', event => event.preventDefault());
 win.webContents.on('will-attach-webview', event => event.preventDefault());
 win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 win.webContents.session.setPermissionCheckHandler(() => false);

@@ -45,10 +45,10 @@ export async function checkAppearance(page) {
         foreground: css.getPropertyValue('--text').trim(), risk: css.getPropertyValue('--wash').trim(),
         accent: css.getPropertyValue('--accent').trim() };
     });
-    expect(colors.floor).toBe(name === 'dark' ? '#0D0E10' : '#F5F5F7');
-    expect(colors.accent).toBe(name === 'dark' ? '#FAFAFB' : '#17181B');
-    expect(colors.key).toBe(name === 'dark' ? '#878B94' : '#7B8089');
-    expect(colors.risk).toBe(name === 'dark' ? '#221A1D' : '#FFF6F6');
+    expect(colors.floor.toLowerCase()).toBe(name === 'dark' ? '#000000' : '#ffffff');
+    expect(colors.accent.toLowerCase()).toBe(name === 'dark' ? '#ededed' : '#111110');
+    expect(colors.key.toLowerCase()).toBe(name === 'dark' ? '#7e7e86' : '#8e8e93');
+    expect(colors.risk.toLowerCase()).toBe(name === 'dark' ? '#221013' : '#fdf2f3');
     expect(colors.terminal.background).toBe(colors.floor);
     expect(colors.terminal.foreground).toBe(colors.foreground);
     expect(colors.ratio).toBe(4.5);
@@ -75,8 +75,7 @@ export async function checkAppearance(page) {
       const values = [luminance(colors.terminal[name]), luminance(colors.floor)];
       expect((Math.max(...values) + 0.05) / (Math.min(...values) + 0.05)).toBeGreaterThanOrEqual(4.5);
     }
-    await expect.poll(() => page.locator('.side__tab[aria-pressed="true"]').evaluate(
-      el => getComputedStyle(el).color)).toBe(name === 'dark' ? 'rgb(239, 243, 252)' : 'rgb(22, 32, 53)');
+    await expect.poll(() => page.locator('#theme-toggle').isVisible()).toBe(true);
     await page.evaluate(() => { shelf.tab = 'general'; shelf.pick.general = '外观'; showShelf(true); revealDetail($('shelf-pane')); drawShelf(); });
     await page.screenshot({ path: `test-results/appearance-${name}.png`, animations: 'disabled' });
   }

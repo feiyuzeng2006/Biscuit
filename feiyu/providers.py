@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from contextlib import nullcontext
 from functools import wraps
 import time
+import urllib.parse
 
 from .runcontrol import active_control
 
@@ -182,8 +183,8 @@ def build_backend(entry: dict, *, system: str, tools: list[dict]):
         cls = AnthropicBackend if entry.get("kind") == "anthropic" and not entry.get("plan") else OpenAICompatBackend
         base = entry.get("base_url")
         if entry.get("plan"):
-            from .subscriptions import plan_for
-            base = plan_for(entry["plan"])["base_url"]
+            from .subscriptions import GATEWAY, gateway_url, plan_for
+            base = gateway_url(base) if entry["plan"] == GATEWAY else plan_for(entry["plan"])["base_url"]
         backend = cls(system=system, tools=tools, model=entry["model"], base_url=base,
                       api_key=entry["key"], max_tokens=entry.get("max_tokens"))
         backend.plan = entry.get("plan")
@@ -407,9 +408,13 @@ class AnthropicBackend(Billing):
                  max_tokens: int | None = None):
         import anthropic
 
+        endpoint = base_url or os.environ.get("ANTHROPIC_BASE_URL")
+        if endpoint:
+            validate_api_base(endpoint, api_key or os.environ.get("ANTHROPIC_API_KEY", ""))
         # Every retry must pass durable parent admission.
         self.client = anthropic.Anthropic(
             max_retries=0, timeout=STREAM_TIMEOUT,
+            http_client=anthropic.DefaultHttpxClient(follow_redirects=False),
             **{k: v for k, v in (("base_url", base_url), ("api_key", api_key)) if v}
         )
         self._worker_client = self.client
@@ -636,15 +641,18 @@ class OpenAICompatBackend(Billing):
                  base_url: str | None = None, api_key: str | None = None,
                  max_tokens: int | None = None):
         try:
-            from openai import OpenAI
+            from openai import DefaultHttpxClient, OpenAI
         except ImportError as exc:
             raise RuntimeError(
                 "使用 DeepSeek/Kimi 需要 openai 这个包 \n"
                 "请先安装：pip install openai"
             ) from exc
 
+        endpoint = base_url or os.environ.get("OPENAI_BASE_URL")
+        if endpoint:
+            validate_api_base(endpoint, api_key or os.environ.get("OPENAI_API_KEY", ""))
         self.client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0,
-                             timeout=STREAM_TIMEOUT)
+                             timeout=STREAM_TIMEOUT, http_client=DefaultHttpxClient(follow_redirects=False))
         self._worker_client = self.client
         self._worker_config = ('openai', dict(api_key=self.client.api_key,
             base_url=str(self.client.base_url), timeout=STREAM_TIMEOUT))
@@ -717,8 +725,15 @@ class OpenAICompatBackend(Billing):
 
     def list_models(self) -> list[str]:
         if getattr(self, "plan", None):
-            from .subscriptions import plan_for
-            return list(dict.fromkeys([self.model, *plan_for(self.plan)["examples"]]))
+            from .subscriptions import GATEWAY, plan_for
+            if self.plan != GATEWAY:
+                return list(dict.fromkeys([self.model, *plan_for(self.plan)["examples"]]))
+            from .chatgpt import AccountError
+            from .subscriptions import gateway_catalog
+            try:
+                return list(gateway_catalog(str(self.client.base_url).rstrip("/"), self.client.api_key))
+            except AccountError:
+                return [self.model]
         try:
             return sorted(m.id for m in self.client.models.list().data)
         except Exception:
@@ -963,6 +978,28 @@ _LIST_HINTS = {
 }
 
 
+class InvalidAPIBase(ValueError):
+    pass
+
+
+def validate_api_base(value, key=""):
+    """Validate an explicitly configured API base before building credentialed requests."""
+    error = InvalidAPIBase("接口地址须为 HTTP 或 HTTPS，且不能包含凭据、查询参数或片段。")
+    if not isinstance(value, str) or not 1 <= len(value) <= 2048:
+        raise error
+    if any(c.isspace() or not c.isprintable() or c in "\\?#" for c in value):
+        raise error
+    try:
+        parts = urllib.parse.urlsplit(value)
+        if (parts.scheme not in ("http", "https") or not parts.hostname or
+                parts.username is not None or parts.password is not None or parts.port == 0 or
+                (key and (value == key or len(key) >= 8 and key in urllib.parse.unquote(value)))):
+            raise error
+    except ValueError:
+        raise error from None
+    return value
+
+
 def models_url(kind: str, base_url: str) -> str:
     if kind == "anthropic":
         base = (base_url or ANTHROPIC_BASE).rstrip("/")
@@ -981,13 +1018,12 @@ def list_models(kind: str, base_url: str, key: str) -> list[dict]:
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
+    if base_url:
+        validate_api_base(base_url, key)
     url = models_url(kind, base_url)
-    parts = urllib.parse.urlparse(url)
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        raise ValueError("接口地址要以 http:// 或 https:// 开头")
     # HTTP 头只能是 latin-1；复制 key 时多带了一个全角空格或中文标点，
     # 不先拦的话报出来的是一句 codec 错误，没人看得懂
-    if not key.isascii() or any(c.isspace() for c in key):
+    if len(key) > 4096 or any(not 33 <= ord(c) <= 126 for c in key):
         raise ValueError("key 里混进了空格、全角或中文字符 —— 多半是复制时多带了东西")
     headers = {"Accept": "application/json", "User-Agent": "feiyu"}
     if kind == "anthropic":
@@ -997,25 +1033,27 @@ def list_models(kind: str, base_url: str, key: str) -> list[dict]:
     opener = urllib.request.build_opener(_Stay)
     try:
         with opener.open(urllib.request.Request(url, headers=headers), timeout=LIST_TIMEOUT) as reply:
-            raw = reply.read(LIST_MAX_BYTES)
+            raw = reply.read(LIST_MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
-        code, where = exc.code, exc.headers.get("Location") if exc.headers else None
-        exc.close()          # HTTPError 也是个响应体，不关就漏着
+        code = exc.code
+        exc.close()
         if 300 <= code < 400:
-            raise ValueError("接口要跳到 %s —— 把接口地址改成跳过去的那个再试"
-                             "（为了不把 key 带过去，这里不自动跟）" % (where or "别的地址")) from None
+            raise ValueError("接口要求重定向，请核对服务商给出的接口地址。") from None
         raise ValueError(_LIST_HINTS.get(code) or "接口回了 HTTP %d" % code) from None
-    except (urllib.error.URLError, OSError) as exc:
-        raise ValueError("连不上 %s：%s" % (parts.netloc, getattr(exc, "reason", exc))) from None
+    except (OSError, ValueError):
+        raise ValueError("连不上接口，请检查地址和网络。") from None
+    if len(raw) > LIST_MAX_BYTES:
+        raise ValueError("模型清单超过大小限制。")
     try:
-        data = json.loads(raw.decode("utf-8", "replace"))
-    except ValueError:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
         raise ValueError("回来的不是 JSON —— 接口地址多半填错了一段") from None
     rows = data.get("data") if isinstance(data, dict) else data
     out, seen = [], set()
     for item in rows if isinstance(rows, list) else []:
         mid = item.get("id") if isinstance(item, dict) else item
-        if not isinstance(mid, str) or not mid.strip() or mid in seen:
+        if (not isinstance(mid, str) or not mid.strip() or len(mid) > 512 or not mid.isprintable()
+                or mid in seen or (key and (mid == key or len(key) >= 8 and key in mid))):
             continue
         seen.add(mid)
         one = {"id": mid}

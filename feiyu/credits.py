@@ -84,18 +84,26 @@ def _get(url: str, key: str, base: str) -> dict | None:
         return None
     import urllib.request
 
-    request = urllib.request.Request(url, headers={
-        "Authorization": "Bearer " + key,
-        "Accept": "application/json",
-        "User-Agent": "feiyu",
-    })
+    from .chatgpt import _NoRedirect
+    from .providers import validate_api_base
+
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as reply:
-            raw = json.loads(reply.read(200_000).decode("utf-8", "replace"))
+        validate_api_base(base, key)
+        validate_api_base(url, key)
+        request = urllib.request.Request(url, headers={
+            "Authorization": "Bearer " + key,
+            "Accept": "application/json",
+            "User-Agent": "feiyu",
+        })
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=TIMEOUT) as reply:
+            body = reply.read(200_001)
+            if len(body) > 200_000:
+                return None
+            raw = json.loads(body)
     except urllib.error.HTTPError as exc:
         exc.close()          # HTTPError 也是个响应体（401 / 404 在这儿是常态），不关就漏着
         return None
-    except (urllib.error.URLError, OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return raw if isinstance(raw, dict) else None
 

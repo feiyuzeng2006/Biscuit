@@ -51,8 +51,7 @@ try {
   page.on('request', request => { if (/^https?:/.test(request.url())) errors.push('remote request'); });
   await expect(page.locator('#startup')).toHaveCount(0, {timeout:15000});
   await expect(page.locator('#desk-path')).toHaveAttribute('title', root);
-  await expect(page.locator('.project h1')).toHaveText('打开项目');
-  await expect(page.locator('.project-title p')).toContainText('打开一个项目文件夹');
+  await expect(page.locator('.quiet-mark')).toBeVisible();
   await expect(page.locator('#model')).toHaveText('连接模型');
   await expect(page.locator('#side-status')).toContainText('待连接模型');
   await expect(page.locator('.map-path')).toHaveCount(0);
@@ -66,8 +65,17 @@ try {
   await expect(page.getByRole('button',{name:'选择项目文件夹'})).toBeVisible();
   await page.keyboard.press('Escape');
   await page.locator('.start-actions').getByRole('button', {name:'模型与订阅'}).click();
+  await expect(page.locator('#shelf')).toBeVisible();
+  await expect(page.getByRole('tab', {name:'模型与订阅'})).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('tab', {name:'ChatGPT 账户', exact:true}).click();
+  await expect(page.getByRole('heading', {name:'我的模型'})).toBeVisible();
+  await expect(page.locator('#shelf-find')).toBeHidden();
   const account = page.getByRole('button', {name:'Continue with ChatGPT'});
   await expect(account).toBeEnabled();
+  for (const name of ['dark', 'light']) {
+    await page.evaluate(value => setTheme(value), name);
+    await checkAccessibility(page, name + '-model-hub-empty');
+  }
   if (process.platform === 'linux') {
     await account.click();
     await expect(page.locator('.provider-warning')).toContainText('未完成授权', {timeout:10000});
@@ -86,8 +94,10 @@ try {
   await expect(clip).toContainText('notes.txt');
   await input.fill('保留这份草稿，连接后再发送');
   await input.press('Enter');
+  await page.getByRole('tab', {name:'ChatGPT 账户', exact:true}).click();
   await expect(account).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(input).toBeFocused();
   await expect(input).toHaveValue('保留这份草稿，连接后再发送');
   await expect(clip).toContainText('notes.txt');
   await expect(page.locator('#stream .block--you')).toHaveCount(0);

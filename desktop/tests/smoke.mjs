@@ -69,23 +69,7 @@ try {
   monitor(page);
   await expect(page.locator('#s-ver')).not.toHaveText('—', { timeout: 30000 });
   expect(await page.evaluate(() => window.feiyuDesktop.core.invoke('shown'))).toBe(true);
-  const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
-  if (!reduced) {
-    await expect(page.locator('#startup')).toBeVisible();
-    expect(await page.evaluate(() => {
-      const r = document.querySelector('#startup').getBoundingClientRect();
-      return r.width === innerWidth && r.height === innerHeight && !!document.querySelector('#input').closest('[inert]');
-    })).toBe(true);
-    await expect(page.locator('#startup-text, .startup__caption')).toHaveCount(0);
-    await expect(page.locator('#startup-mark svg')).toBeVisible();
-    await expect(page.locator('#startup')).toHaveAttribute('data-phase', 'play');
-    if (process.env.FEIYU_SPLASH_SCREENSHOT) {
-      await expect(page.locator('#startup')).toHaveAttribute('data-phase', 'play');
-      await page.evaluate(() => document.querySelector('#startup').getAnimations({subtree: true}).forEach(a => { a.pause(); a.currentTime = 4000; }));
-      await page.screenshot({path: process.env.FEIYU_SPLASH_SCREENSHOT});
-    }
-  }
-  await expect(page.locator('#startup')).toHaveCount(0, { timeout: 6500 });
+  await expect(page.locator('#startup')).toHaveCount(0);
   await expect(page.locator('#input')).toBeFocused();
   await expect(page.locator('.backend-error')).toHaveCount(0);
   await expect(page.locator('.files-panel')).toBeHidden();
@@ -93,14 +77,14 @@ try {
   await checkLayout(application, page, 'empty');
   const thinking = page.locator('#thinking-control');
   const trigger = thinking.locator('.trigger');
-  await expect(trigger).toHaveAttribute('aria-label', /模型默认/);
+  await expect(trigger).toHaveAttribute('aria-label', /默认/);
   await trigger.click();
-  await thinking.getByRole('slider').press('End');
+  await thinking.getByRole('button', { name: 'Pro', exact: true }).click();
   await expect(trigger).toHaveAttribute('aria-label', /Pro/);
-  await thinking.getByRole('button', { name: '恢复模型设置' }).click();
-  await expect(trigger).toHaveAttribute('aria-label', /模型默认/);
-  await thinking.getByRole('slider').focus();
-  await thinking.getByRole('slider').press('Escape');
+  await thinking.getByRole('button', { name: '默认', exact: true }).click();
+  await expect(trigger).toHaveAttribute('aria-label', /默认/);
+  await thinking.getByRole('button', { name: '日常', exact: true }).focus();
+  await thinking.getByRole('button', { name: '日常', exact: true }).press('Escape');
   await expect(trigger).toBeFocused();
   await expect(thinking.locator('.pop')).toBeHidden();
   await page.locator('#input').fill('synthetic GUI 中文 😀 𠮷');
@@ -124,24 +108,15 @@ try {
     send = (message, ...args) => { if (message.op === 'thinking_level') thinkingWrites.push(message); return originalSend(message, ...args); };
   });
   await page.locator('#thinking-control .trigger').click();
-  const slider = page.locator('#thinking-control').getByRole('slider');
-  await slider.click({ trial: true });
-  const box = await slider.boundingBox();
-  await page.mouse.move(box.x + 16, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 12 });
-  await expect(page.locator('#thinking-control .trigger')).toHaveAttribute('aria-label', /模型默认/);
+  await expect(page.locator('#thinking-control .trigger')).toHaveAttribute('aria-label', /默认/);
   expect(await page.evaluate(() => thinkingWrites.length)).toBe(0);
-  await page.mouse.up();
+  await page.locator('#thinking-control').getByRole('button', { name: 'Pro', exact: true }).click();
   expect(await page.evaluate(() => thinkingWrites.map(message => message.level))).toEqual(['xhigh']);
   await expect(page.locator('#thinking-control .trigger')).toHaveAttribute('aria-label', /Pro/);
-  await expect(slider).toHaveAttribute('aria-valuetext', 'Pro');
   await fs.mkdir(path.join(desktop, 'test-results'), { recursive: true });
   await page.locator('#thinking-control .pop').screenshot({ path: path.join(desktop, 'test-results/thinking-pro.png') });
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect.poll(() => page.locator('#thinking-control .stone').evaluate(
-    el => el.getAnimations().filter(animation => animation.playState === 'running').length)).toBe(0);
   await page.locator('#thinking-control .pop').screenshot({ path: path.join(desktop, 'test-results/thinking-pro-dark.png') });
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' });
   await page.locator('#input').fill('synthetic resumed 中文 😀 𠮷');
@@ -207,17 +182,11 @@ try {
   await expect(page.locator('#side[inert]')).toHaveCount(1);
   await expect(page.locator('#conversation[inert]')).toHaveCount(0);
   await resize(application, page, 1440, 920);
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.reload();
-  await expect(page.locator('#startup')).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('#startup')).toHaveCount(0);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.reload();
   await expect(page.locator('#startup')).toHaveCount(0);
   expect(await page.locator('[inert]').count()).toBe(0);
   expect(errors).toEqual([]);
-  console.log('PASS: fullscreen icon-only intro, automatic exit, Escape, reduced motion, focus restoration');
+  console.log('PASS: instant launch without startup splash, focus ready');
   if (await page.locator('.files-panel').isVisible()) await page.locator('#act-files').click();
   await checkExecution(application, page);
   // The timed benchmark toggles the files panel. Restore the sidebar before

@@ -33,8 +33,7 @@ export async function checkTask({ page, tmp, shot, fixture }) {
   };
   await work(empty);
   await expect(page.locator('#model')).toHaveText('连接模型');
-  await expect(page.locator('.project h1')).toHaveText('新项目');
-  await expect(page.locator('.project-title p')).toContainText('还没有可索引');
+  await expect(page.locator('.quiet-mark')).toBeVisible();
   await shot('empty');
   // An unrelated metered API must not have been auto-selected after removal.
   await page.locator('#model').click();
@@ -45,7 +44,7 @@ export async function checkTask({ page, tmp, shot, fixture }) {
   await trust.getByRole('button', {name:'启用',exact:true}).click();
   await expect(trust).toHaveAttribute('data-state','answered');
   await page.locator('#new-talk').click();
-  await expect(page.locator('.map-path')).toBeVisible();
+  await expect(page.locator('.quiet-mark')).toBeVisible();
   await expect(page.locator('#model')).toHaveText('本地模型');
   const input = page.locator('#input');
   await input.fill('日程时长少算了第一项。修复 totalMinutes，确认空日程仍返回 0。');
@@ -111,7 +110,8 @@ export async function checkTask({ page, tmp, shot, fixture }) {
   await shot('task-with-file');
   await page.getByRole('button', { name: '收起文件面板' }).click();
   await work(empty);
-  await expect(page.locator('.project h1')).toHaveText('新项目');
+  await expect(page.locator('#desk-path')).toHaveText('新项目');
+  await expect(page.locator('.quiet-mark')).toBeVisible();
   await expect(page.locator('.activity-link')).toHaveCount(0);
   await work(project);
   await page.locator('#talks .talk__title').filter({hasText:/^日程时长/}).first().click();

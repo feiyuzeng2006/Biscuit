@@ -1,10 +1,144 @@
-"""Official coding plans and the trusted-window subscription protocol."""
+"""Coding plans, Biscuit gateway, and the trusted-window subscription protocol."""
+from datetime import datetime
+import hashlib
+import ipaddress
 import json
+import math
 import re
 import threading
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import __version__, chatgpt, keys
+
+GATEWAY = "biscuit-gateway"
+
+
+def gateway_url(value):
+    error = chatgpt.AccountError("请填写 HTTPS 网关地址，例如 https://api.example.com/v1。HTTP 仅可用于本机测试。")
+    if not isinstance(value, str) or not 1 <= len(value) <= 2048 or re.search(r"[\s\\?#]", value):
+        raise error
+    try:
+        url = urllib.parse.urlsplit(value)
+        port = url.port
+        if (not url.hostname or url.username is not None or url.password is not None or port == 0
+                or not valid_gateway_host(url.hostname)
+                or not re.fullmatch(r"(?:/[A-Za-z0-9_~-]+)*/?", url.path)
+                or (url.scheme != "https" and not (url.scheme == "http" and
+                    url.hostname in {"localhost", "127.0.0.1", "::1"}))):
+            raise error
+    except ValueError:
+        raise error from None
+    path = url.path.rstrip("/")
+    if not path.endswith("/v1"):
+        path += "/v1"
+    return urllib.parse.urlunsplit((url.scheme, url.netloc.lower(), path, "", ""))
+
+
+def valid_gateway_host(host):
+    if ":" in host:
+        return isinstance(ipaddress.ip_address(host), ipaddress.IPv6Address) and "%" not in host
+    return len(host) <= 253 and all(
+        re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+        for label in host.removesuffix(".").split(".")
+    )
+
+
+def gateway_credentials(msg):
+    if msg.get("source"):
+        source = msg["source"]
+        row = keys.load().get(source, {}) if isinstance(source, str) else {}
+        if row.get("plan") != GATEWAY:
+            raise chatgpt.AccountError("请从已保存的 Biscuit 订阅中选择。")
+        msg = row
+    base = gateway_url(msg.get("base_url"))
+    token = msg.get("key")
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,4096}", token):
+        raise chatgpt.AccountError("请填写 Biscuit 订阅 Token。")
+    if token in urllib.parse.urlsplit(base).path.split("/") or (len(token) >= 8 and token in msg["base_url"]):
+        raise chatgpt.AccountError("网关地址不能包含订阅 Token。")
+    return base, token
+
+
+def gateway_request(base, token, endpoint):
+    request = urllib.request.Request(base + endpoint, headers={
+        "Accept": "application/json", "Authorization": "Bearer " + token,
+        "User-Agent": f"Biscuit/{__version__}",
+    })
+    try:
+        with urllib.request.build_opener(chatgpt._NoRedirect).open(request, timeout=12) as response:
+            raw = response.read(2_000_001)
+            if len(raw) <= 2_000_000:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return data
+    except urllib.error.HTTPError as exc:
+        with exc:
+            if exc.code in (401, 403):
+                raise chatgpt.AccountError("订阅 Token 无效、已吊销或无法访问该网关。") from None
+            if exc.code == 429:
+                raise chatgpt.AccountError("网关暂时限流，请稍后再试。") from None
+    except (OSError, ValueError, RecursionError):
+        pass
+    raise chatgpt.AccountError("无法读取 Biscuit 网关，请检查地址、网络和网关状态。")
+
+
+def gateway_catalog(base, token):
+    entries = gateway_request(base, token, "/models").get("data")
+    if not isinstance(entries, list):
+        raise chatgpt.AccountError("Biscuit 网关返回的模型目录格式不正确。")
+    rows = {}
+    for entry in entries[:250]:
+        if not isinstance(entry, dict):
+            continue
+        model = entry.get("id")
+        if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", model):
+            continue
+        if model == token or len(token) >= 8 and token in model:
+            continue
+        label = entry.get("name")
+        if (not isinstance(label, str) or len(label) > 200 or not label.isprintable()
+                or label == token or len(token) >= 8 and token in label):
+            label = model
+        limit = entry.get("context_length")
+        output = entry.get("max_completion_tokens")
+        rows[model] = dict(id=model, label=label, vision=entry.get("vision") is True,
+                           tools=entry.get("tools") is True,
+                           limit=limit if type(limit) is int and 0 < limit <= 10_000_000 else None,
+                           max_tokens=min(8192, output) if type(output) is int and output > 0 else None)
+    return rows
+
+
+def gateway_quota(base, token):
+    data = gateway_request(base, token, "/quota")
+    amounts = ("limit_usd", "used_usd", "remaining_usd")
+    try:
+        if data["status"] not in ("active", "expired", "exhausted", "revoked"):
+            raise ValueError
+        expires = datetime.fromisoformat(data["expires_at"].replace("Z", "+00:00"))
+        if expires.tzinfo is None or any(type(data[key]) not in (int, float) or
+                                        not 0 <= data[key] <= 1e9 or not math.isfinite(data[key]) for key in amounts):
+            raise ValueError
+    except (KeyError, ValueError, AttributeError, TypeError):
+        raise chatgpt.AccountError("Biscuit 网关返回的额度格式不正确。") from None
+    plan = data.get("plan")
+    if (not isinstance(plan, str) or not plan.isprintable() or len(plan) > 80
+            or plan == token or len(token) >= 8 and token in plan):
+        plan = "Biscuit"
+    return dict(plan=plan, expires_at=expires.isoformat(), status=data["status"],
+                **{key: data[key] for key in amounts})
+
+
+def save_gateway(base, token, choice):
+    name = f"Biscuit · {choice['id']} · {urllib.parse.urlsplit(base).netloc}"
+    old = keys.load().get(name)
+    if old and (old.get("plan") != GATEWAY or old.get("base_url") != base):
+        raise chatgpt.AccountError("Biscuit 模型配置名称已被使用，请先移除冲突的配置。")
+    keys.add(name, base_url=base, model=choice["id"], key=token, plan=GATEWAY,
+             vision=choice["vision"], limit=choice["limit"], max_tokens=choice["max_tokens"])
+    return name
 
 
 # A plan is a separate route, not a fallback for metered API keys. Suggestions
@@ -107,11 +241,11 @@ def save_chatgpt(ref, selected):
 
 def remove_subscription(agent, name):
     entry = keys.load().get(name, {})
-    if not (entry.get("plan") or entry.get("kind") == "chatgpt"):
-        raise chatgpt.AccountError("请从已保存的订阅中选择。")
+    if not entry:
+        raise chatgpt.AccountError("请从已保存的模型中选择。")
     if name == agent.name and any(m.get("role") != "system" for m in agent.backend.messages):
         raise chatgpt.AccountError("当前会话正在使用此配置。请先切换模型或新建会话。")
-    if not keys.remove(name):
+    if not keys.remove(name, choose_model=name == agent.name):
         raise chatgpt.AccountError("此配置已被移除，请刷新。")
     if name == agent.helper:
         agent.set_helper("")
@@ -129,6 +263,7 @@ class Connections:
         self.network = threading.Lock()
         self.choices = {}
         self.plan_choices = {}
+        self.gateway_choices = None
 
     def reply(self, msg, **data):
         self.server.proto.send("subscription", ticket=msg.get("ticket"), action=msg.get("action"), **data)
@@ -139,12 +274,12 @@ class Connections:
             self.reply(msg, error="请从受信任的桌面应用管理订阅。")
         elif action == "cancel":
             self.cancel.set()
-        elif action in ("activate", "save", "select", "remove"):
+        elif action in ("activate", "save", "select", "remove", "gateway_activate"):
             if self.server.busy:
                 self.reply(msg, error="请等当前轮次结束后再切换。")
             else:
                 self.server.inbox.put(("subscription", json.dumps(msg)))
-        elif action in ("list", "catalog", "login", "logout", "plan_models"):
+        elif action in ("list", "catalog", "login", "logout", "plan_models", "gateway_models", "gateway_quota"):
             if action in ("login", "logout") and self.server.busy:
                 return self.reply(msg, error="请等当前轮次结束后再更改账户。")
             if action != "list" and not self.network.acquire(blocking=False):
@@ -159,6 +294,16 @@ class Connections:
         ref, action = msg.get("account", ""), msg["action"]
         try:
             result = {}
+            if action in ("gateway_models", "gateway_quota"):
+                base, token = gateway_credentials(msg)
+                if action == "gateway_models":
+                    self.gateway_choices = None
+                quota = gateway_quota(base, token)
+                result.update(quota=quota, base_url=base)
+                if action == "gateway_models":
+                    rows = gateway_catalog(base, token) if quota["status"] == "active" else {}
+                    self.gateway_choices = (base, hashlib.sha256(token.encode()).digest(), rows, time.monotonic())
+                    result["models"] = list(rows.values())
             if action == "plan_models":
                 plan = msg.get("plan")
                 rows = plan_models(plan)
@@ -174,7 +319,8 @@ class Connections:
                 rows = chatgpt.catalog(ref)
                 self.choices[ref] = {item["id"]: item for item in rows}
                 result["models"] = rows
-            result.update(accounts=chatgpt.accounts(), plans=PLANS, account=ref)
+            if action not in ("gateway_models", "gateway_quota"):
+                result.update(accounts=chatgpt.accounts(), plans=PLANS, account=ref)
         except chatgpt.AccountError as exc:
             result = {"error": str(exc)}
         except Exception:
@@ -197,9 +343,9 @@ class Connections:
             action = msg["action"]
             if action in ("select", "remove"):
                 name = msg.get("name")
-                entry = keys.load().get(name, {})
-                if not (entry.get("plan") or entry.get("kind") == "chatgpt"):
-                    raise chatgpt.AccountError("请从已保存的订阅中选择。")
+                entry = keys.load().get(name, {}) if isinstance(name, str) else {}
+                if not entry:
+                    raise chatgpt.AccountError("请从已保存的模型中选择。")
                 if action == "remove":
                     remove_subscription(agent, name)
                 elif entry.get("kind") == "chatgpt" and not any(
@@ -216,9 +362,27 @@ class Connections:
                 plan, model = msg.get("plan"), msg.get("model")
                 name = save_plan(plan, model, msg.get("key"), msg.get("name"),
                                  metadata=self.plan_choices.get(plan, {}).get(model))
+            elif action == "gateway_activate":
+                base, token = gateway_credentials(msg)
+                selected = msg.get("model")
+                catalog = self.gateway_choices
+                if (not isinstance(selected, str) or not catalog or catalog[0] != base
+                        or catalog[1] != hashlib.sha256(token.encode()).digest()
+                        or time.monotonic() - catalog[3] > 600 or selected not in catalog[2]):
+                    raise chatgpt.AccountError("请先刷新此订阅的模型目录与额度。")
+                previous = keys.load()
+                name = save_gateway(base, token, catalog[2][selected])
+                try:
+                    activated = agent.use_model(name)
+                except Exception:
+                    keys.save(previous)
+                    raise
+                if not activated:
+                    keys.save(previous)
+                    raise chatgpt.AccountError("当前会话无法切换到此模型。请新建会话后重试。")
             else:
                 raise chatgpt.AccountError("不支持的订阅操作。")
-            if action != "remove" and not agent.use_model(name):
+            if action not in ("remove", "gateway_activate") and not agent.use_model(name):
                 raise chatgpt.AccountError("未能切换模型，请刷新配置。")
             self.server.push_models()
             self.server.push_help()

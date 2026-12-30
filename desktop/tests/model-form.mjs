@@ -3,15 +3,18 @@ import assert from 'node:assert/strict';
 // Exercise the real renderer; intercept send before entering any fake credential.
 export async function checkModelForm(page) {
   const passed = await page.evaluate(async () => {
-    const original = { send, models, editing, savingModel };
+    const original = { send, models, savingModel };
     const sent = [];
     const passed = [];
     const check = (ok, name) => { if (!ok) throw new Error(name); passed.push(name); };
     const response = ticket => gotModelList({ ticket, ok: true, rows: [{ id: 'old-provider-model' }] });
-    const mount = () => {
-      editing = '';
-      const form = modelForm();
-      $('shelf-pane').replaceChildren(form);
+    const mount = (name = '') => {
+      const pane = $('shelf-pane');
+      const form = modelForm(name, () => {
+        form.modelForm.invalidate();
+        form.remove();
+      });
+      pane.replaceChildren(form);
       return form;
     };
     const button = (form, text) => [...form.querySelectorAll('button')].find(b => b.textContent === text);
@@ -63,7 +66,7 @@ export async function checkModelForm(page) {
       openModels(false);
 
       for (const change of ['kind', 'key', 'new-form', 'cancel', 'save', 'programmatic-url']) {
-        form = mount(); got = form.modelForm.got;
+        form = mount(change === 'cancel' ? 'fixture' : ''); got = form.modelForm.got;
         type(got.base_url, 'https://example.test/v1');
         type(got.key, 'fake-key');
         got.model.value = 'model';
@@ -95,7 +98,7 @@ export async function checkModelForm(page) {
       'IPC failure preserves unsaved fields and restores the Save action');
       return passed;
     } finally {
-      send = original.send; models = original.models; editing = original.editing; savingModel = original.savingModel;
+      send = original.send; models = original.models; savingModel = original.savingModel;
       drawShelf();
     }
   });

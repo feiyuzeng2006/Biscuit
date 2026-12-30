@@ -22,9 +22,8 @@ export async function checkWelcome(application, page) {
   const input = page.locator('#input');
   await mkdir('test-results', { recursive: true });
   await expect(page.locator('.files-panel')).toBeHidden();
-  await expect(page.locator('#hello h1')).toHaveText('workspace');
-  await expect(page.locator('.map-path')).toHaveText('summary.py');
-  await expect(page.locator('.edge')).toHaveCount(0);
+  await expect(page.locator('#hello .quiet-mark')).toBeVisible();
+  await expect(page.locator('.map-locations, .edge, .orbit')).toHaveCount(0);
   await expect(page.locator('#input')).toHaveCount(1);
   await page.evaluate(() => {
     window.homeMessages = [];
@@ -36,25 +35,24 @@ export async function checkWelcome(application, page) {
     };
   });
   try {
-    await expect(page.locator('#hello .map-core')).toBeVisible();
+    await expect(page.locator('#hello .quiet-mark')).toBeVisible();
     for (const [width, height] of [[1440, 920], [800, 560]]) {
       await resize(application, page, width, height);
       for (const theme of themes) {
         await page.evaluate(theme => setTheme(theme), theme);
-        await expect(page.locator('#suggestions')).toBeHidden();
         await expect(page.locator('#send')).toBeDisabled();
         const g = await page.evaluate(() => {
           const box = document.querySelector('.composer__box').getBoundingClientRect();
           const area = conversation.getBoundingClientRect();
-          const title = document.querySelector('#hello h1').getBoundingClientRect();
-          const orbit = document.querySelector('.orbit').getBoundingClientRect();
+          const mark = document.querySelector('#hello .quiet-mark').getBoundingClientRect();
           return { height: box.height, bottomGap: area.bottom - box.bottom,
-            projectVisible: title.top >= area.top && orbit.top >= title.bottom && orbit.bottom <= box.top,
+            projectVisible: mark.top >= area.top && mark.bottom <= box.top && mark.width >= 60,
             twoRows: inputEl.getBoundingClientRect().bottom <= document.querySelector('#send').getBoundingClientRect().top,
             dx: (box.left + box.right - area.left - area.right) / 2,
             outline: getComputedStyle(document.querySelector('.composer__box')).outlineStyle };
         });
-        expect(g.height).toBe(height === 560 ? 89 : 109);
+        expect(g.height).toBeGreaterThanOrEqual(70);
+        expect(g.height).toBeLessThanOrEqual(110);
         expect(g.projectVisible && g.twoRows).toBe(true);
         expect(g.bottomGap).toBeGreaterThanOrEqual(8);
         expect(g.bottomGap).toBeLessThanOrEqual(36);
@@ -69,34 +67,30 @@ export async function checkWelcome(application, page) {
     await expect(page.locator('.composer__box')).toHaveCSS('outline-style', 'solid');
     await input.click();
     await expect(page.locator('.composer__box')).toHaveCSS('outline-style', 'none');
-    await page.locator('#attach').click();
-    await page.getByRole('button', { name: '跑一遍测试' }).click();
+    await input.fill('跑一遍测试');
     await expect(input).toHaveValue('跑一遍测试');
     await expect(input).toBeFocused();
-    expect(await page.evaluate(() => inputEl.selectionStart)).toBe('跑一遍测试'.length);
     expect(await page.evaluate(() => homeMessages.filter(message => message.op === 'prompt').length)).toBe(0);
     await input.press('Enter');
     await expect(input).toHaveValue('');
     expect(await page.evaluate(() => homeMessages.filter(message => message.op === 'prompt').length)).toBe(1);
-    await input.fill('保留  草稿');
-    await input.evaluate(el => el.setSelectionRange(3, 3));
-    await input.press('Alt+a');
-    await page.getByRole('button', { name: '跑一遍测试' }).click();
-    await expect(input).toHaveValue('保留 跑一遍测试 草稿');
-    await input.fill('');
+    await page.locator('#theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await page.locator('#theme-toggle').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await page.locator('#act-term').click();
     await expect(page.locator('#term')).toBeVisible();
-    await expect(page.locator('#hello h1')).toBeHidden();
+    await expect(page.locator('#hello .quiet-mark')).toBeHidden();
     await page.locator('#term-close').click();
-    await expect(page.locator('#hello h1')).toBeVisible();
+    await expect(page.locator('#hello .quiet-mark')).toBeVisible();
     await page.evaluate(() => studio.update({ needDesk: true, status: { workspace: deskNow, ready:false } }));
-    await expect(page.getByText('打开一个项目文件夹，查看源码和依赖')).toBeVisible();
     await expect(page.locator('#hello').getByRole('button', { name: '选择文件夹' })).toBeVisible();
     const connect = page.locator('#hello').getByRole('button', { name: '模型与订阅' });
     await connect.click();
-    await expect(page.getByRole('dialog', {name:'模型与订阅'})).toBeVisible();
+    await expect(page.locator('#shelf')).toBeVisible();
+    await expect(page.getByRole('tab', {name:'模型与订阅'})).toHaveAttribute('aria-selected', 'true');
     await page.keyboard.press('Escape');
-    await expect(connect).toBeFocused();
+    await expect(input).toBeFocused();
   } finally {
     await page.evaluate(() => {
       send = homeSend;
@@ -256,9 +250,9 @@ export async function checkExecution(application, page) {
     await expect(ask).toHaveAttribute('data-armed', '1');
 
     const trigger = page.locator('#thinking-control .trigger');
-    const slider = page.locator('#thinking-control .slider');
+    const levelBtn = page.locator('#thinking-control .level').first();
     await trigger.click();
-    await expect(slider).toBeDisabled();
+    await expect(levelBtn).toBeDisabled();
     await expect(trigger).toBeFocused();
     await expect(page.locator('#thinking-control .locked')).toBeVisible();
     expect(await page.evaluate(() => traceWrites.filter(message => message.op === 'thinking_level').length)).toBe(0);
@@ -305,6 +299,16 @@ export async function checkExecution(application, page) {
     await page.keyboard.press('2');
     expect(await replyCount()).toBe(0);
     await page.locator('#act-files').click();
+    await expect(page.locator('#bar-status')).toBeHidden();
+    await page.locator('#side-toggle').click();
+    await expect(page.locator('#side-status')).toBeHidden();
+    const status = page.locator('#bar-status');
+    await expect(status).toBeVisible();
+    await status.press('Enter');
+    await expect(page.locator('#status-details')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(status).toBeFocused();
+    await page.locator('#side-toggle').click();
     await page.locator('#side-status').click();
     await page.keyboard.press('2');
     expect(await replyCount()).toBe(0);

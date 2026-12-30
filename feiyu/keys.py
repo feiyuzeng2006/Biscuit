@@ -75,7 +75,7 @@ def add(name, *, base_url, model, key, kind="openai", price=None, vision=False,
     forget_limit(name)      # 重新填过的配置，之前学到的上限不再作数
 
 
-def remove(name: str) -> bool:
+def remove(name: str, *, choose_model=False) -> bool:
     entries = load()
     if name not in entries:
         return False
@@ -84,7 +84,7 @@ def remove(name: str) -> bool:
     if last() == name:
         # Removing a plan is not consent to start billing the first API key
         # on disk. Keep this choice across both desktop and CLI restarts.
-        _set_state(last="", choose_model=bool(removed.get("plan") or removed.get("kind") == "chatgpt"))
+        _set_state(last="", choose_model=bool(choose_model or removed.get("plan") or removed.get("kind") == "chatgpt"))
     if _state().get("helper") == name:
         set_helper("")
     forget_limit(name)

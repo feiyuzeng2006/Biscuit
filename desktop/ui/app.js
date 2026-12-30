@@ -138,91 +138,72 @@ function drawToEnd() {
   toEnd.setAttribute("aria-label", toEnd.title);
 }
 
-const SUGGESTIONS = [
-  ["了解这个项目", '<path d="M2 3h4l2 2 2-2h4v10h-4l-2 1-2-1H2zM8 5v9"/>'],
-  ["跑一遍测试", '<rect x="2" y="3" width="12" height="10" rx="2"/><path d="m4 6 2 2-2 2m4 0h3"/>'],
-  ["检查最近改动", '<path d="m5 4-4 4 4 4m6-8 4 4-4 4M9 2 7 14"/>'],
-];
-
-const DOG = $("dog").innerHTML;
-
-function startSplash() {
-  const overlay = $("startup");
-  if (!DESKTOP || motion.matches) { overlay.remove(); return; }
-  $("startup-mark").innerHTML = DOG;
-  const siblings = [...document.body.children].filter(el => el !== overlay && !["SCRIPT", "TEMPLATE"].includes(el.tagName));
-  const previous = siblings.map(el => el.inert);
-  siblings.forEach(el => { el.inert = true; });
-  const timers = [];
-  let closed = false;
-  const later = (fn, ms) => timers.push(setTimeout(fn, ms));
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    timers.forEach(clearTimeout);
-    siblings.forEach((el, i) => { el.inert = previous[i]; });
-    overlay.remove();
-    document.removeEventListener("keydown", keys, true);
-    window.removeEventListener("error", close);
-    motion.removeEventListener("change", motionChanged);
-    syncDrawerFocus();
-    inputEl.focus();
-  };
-  const motionChanged = () => { if (motion.matches) close(); };
-  motion.addEventListener("change", motionChanged);
-  const keys = (event) => {
-    if (event.key === "Escape") { event.preventDefault(); close(); }
-    event.stopImmediatePropagation();
-  };
-  document.addEventListener("keydown", keys, true);
-  window.addEventListener("error", close);
-  overlay.focus();
-  later(close, 12000);
-  const play = () => {
-    if (closed || overlay.dataset.phase !== "wait") return;
-    overlay.dataset.phase = "play";
-    later(() => { overlay.dataset.phase = "mark-out"; }, 960);
-    later(() => { overlay.dataset.phase = "overlay-out"; }, 1110);
-    later(close, 1340);
-  };
-  const shown = DESKTOP.core.invoke("shown").catch(() => {});
-  Promise.race([shown, new Promise(resolve => later(resolve, 1500))]).then(() => {
-    if (closed) return;
-    requestAnimationFrame(() => requestAnimationFrame(play));
-    later(play, 300);
-  });
-}
-startSplash();
-
 const welcome = document.createElement("section");
 welcome.id = "hello";
 let studio;
 function openConnections() {
-  openModels(false);
-  studio?.open("connections");
+  selectShelfTab("models");
+  if (shelfOpen()) drawShelf();
+  else showShelf(true);
+  revealDetail($("shelf-pane"));
+  if (!$("shelf-pane").querySelector(".shelf__back")?.getClientRects().length) {
+    $("shelf-list").querySelector("[aria-current=true] button")?.focus();
+  }
 }
 function openNavigator() { studio?.open("find"); }
-$("connections").onclick = openConnections;
 $("find-code").onclick = openNavigator;
 $("open-delivery").onclick = () => studio?.open("delivery");
 $("mode").onclick = () => send({ op: "cycle_mode" });
+$("shelf-close").onclick = () => showShelf(false);
 $("plan-hint").querySelector("button").onclick = () => DESKTOP.core.invoke("open_url", {
   url: "https://chatgpt.com/settings/usage"
 }).catch(() => sayOnce("usage", "无法打开 ChatGPT 用量页面"));
-const suggestions = $("suggestions");
-for (const [label, icon] of SUGGESTIONS) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "hello__pick";
-  button.innerHTML = `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true">${icon}</svg>${label}`;
-  button.onclick = () => {
-    showAttachments(false);
-    inputEl.setRangeText(label, inputEl.selectionStart, inputEl.selectionEnd, "end");
-    inputEl.focus();
-    inputEl.dispatchEvent(new Event("input"));
-  };
-  $("suggestion-items").append(button);
+
+function syncThemeToggle() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const label = dark ? "主题：纯黑深色，切换到浅色" : "主题：纯白浅色，切换到深色";
+  const btn = $("theme-toggle");
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
 }
+$("theme-toggle").onclick = () => {
+  const dark = document.documentElement.dataset.theme === "dark";
+  const apply = () => setTheme(dark ? "light" : "dark");
+  if (window.switchThemeWithRipple) window.switchThemeWithRipple($("theme-toggle"), apply);
+  else apply();
+};
+window.addEventListener("biscuit:theme", syncThemeToggle);
+syncThemeToggle();
+
+try {
+  const savedNav = Number(localStorage.getItem("feiyu.side.width"));
+  if (savedNav >= 170 && savedNav <= 420) {
+    document.documentElement.style.setProperty("--nav-width", savedNav + "px");
+  }
+} catch { /* Optional layout preference. */ }
+$("side-resizer").addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || drawerMode) return;
+  event.preventDefault();
+  const handle = event.currentTarget;
+  handle.dataset.dragging = "1";
+  document.body.style.cursor = "col-resize";
+  const move = (e) => {
+    const width = Math.round(Math.max(170, Math.min(420, e.clientX)));
+    document.documentElement.style.setProperty("--nav-width", width + "px");
+  };
+  const up = () => {
+    delete handle.dataset.dragging;
+    document.body.style.cursor = "";
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    const current = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--nav-width"), 10);
+    if (current >= 170) try { localStorage.setItem("feiyu.side.width", String(current)); } catch {}
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+});
 
 function syncHello() {
   const empty = !streamEl.querySelector(".block:not(.block--wait)");
@@ -233,20 +214,26 @@ function syncHello() {
   }
   if (!empty) welcome.remove();
   studio?.update({ visible: empty });
-  inputEl.placeholder = empty ? "描述任务，输入 @ 引用文件或 / 查看命令" : "继续任务…";
+  inputEl.placeholder = empty ? "输入任务，@ 引用文件，/ 查看命令" : "继续任务…";
 }
 
 function inline(text) {
-  let out = esc(text);
-  out = out.replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`);
-  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) =>
-    /^(https?|data|blob):/.test(src)
-      ? `<a href="${src}" target="_blank" rel="noreferrer noopener">${alt || src}</a>`
-      : `<span class="shot" data-src="${src}"><span class="shot__caption">${alt || src}</span></span>`);
-  out = out.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
-    '<a href="$2" target="_blank" rel="noreferrer noopener">$1</a>');
-  return out;
+  const tokens = /`([^`]+)`|(!?)\[([^\]]*)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*/g;
+  let out = "", end = 0;
+  for (const match of text.matchAll(tokens)) {
+    const [raw, code, image, label, target, strong] = match;
+    out += esc(text.slice(end, match.index));
+    end = match.index + raw.length;
+    if (code !== undefined) out += "<code>" + esc(code) + "</code>";
+    else if (strong !== undefined) out += "<strong>" + inline(strong) + "</strong>";
+    else if (/^https?:\/\//i.test(target)) {
+      out += '<a href="' + esc(target) + '" target="_blank" rel="noreferrer noopener">' + esc(label || target) + '</a>';
+    } else if (image && !/^[a-z][a-z0-9+.-]*:/i.test(target)) {
+      out += '<span class="shot" data-src="' + esc(target) + '"><span class="shot__caption">'
+        + esc(label || target) + '</span></span>';
+    } else out += esc(raw);
+  }
+  return out + esc(text.slice(end));
 }
 
 const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
@@ -298,6 +285,10 @@ function fillShots(root) {
 
 const CODE_NUMS = 400;   // 再长就不画行号：几千行的输出画出来也没人数
 
+const COPY_ICONS =
+  '<svg class="copy-glyph copy-glyph-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 3.2V3a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.2"/></svg>' +
+  '<svg class="copy-glyph copy-glyph-done" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"/></svg>';
+
 function codeBlock(text, lang) {
   const rows = text.split("\n");
   const nums = rows.length > 1
@@ -306,7 +297,7 @@ function codeBlock(text, lang) {
   return '<figure class="code">'
     + '<figcaption class="code__bar">'
     + `<span class="code__lang">${esc(lang || "")}</span>`
-    + '<button class="code__copy" type="button" data-copy>复制</button>'
+    + `<button class="code__copy" type="button" data-copy aria-label="复制代码" title="复制代码">${COPY_ICONS}</button>`
     + "</figcaption>"
     + `<div class="code__body">${nums}<pre><code>${esc(text)}</code></pre></div>`
     + "</figure>";
@@ -997,11 +988,8 @@ const toolBlocks = new Map();
 const toolSeen = new Map();
 let agentBrand = false;
 
-function addAgentBrand(body) {
-  if (!agentBrand) {
-    agentBrand = true;
-    body.insertAdjacentHTML("beforeend", `<div class="agent-brand" aria-hidden="true">${DOG}<span>Biscuit</span></div>`);
-  }
+function addAgentBrand() {
+  agentBrand = true;
 }
 
 function assistantBody(parent) {
@@ -1203,16 +1191,13 @@ function handle(ev) {
       break;
 
     case "detail":
-      shelf.bodies[{ profile: "档案:", bot: "机器人:" }[ev.what]
-        ? { profile: "档案:", bot: "机器人:" }[ev.what] + ev.name : ev.name] =
+      shelf.bodies[{ profile: "档案:" }[ev.what]
+        ? { profile: "档案:" }[ev.what] + ev.name : ev.name] =
         ev.body || (ev.what ? "" : "（这份技能没有正文）");
       if (shelfOpen()) drawShelf();
-      if (botShopOpen()) drawBotShop();
       break;
 
     case "bots":
-      bots = { rows: rowsOf(ev.rows), current: ev.current || "" };
-      drawBots();
       break;
 
     case "delivery":
@@ -1222,7 +1207,7 @@ function handle(ev) {
       studio?.receive(ev);
       break;
     case "models":
-      studio?.update({ models: ev.rows });
+      studio?.update({ models: ev.rows, modelsTrusted: ev.trusted === true });
       models = ev;
       if (shelfOpen()) drawShelf();
       drawModelsList();
@@ -1268,8 +1253,9 @@ function handle(ev) {
           savingModel.fail(ev.text);
           savingModel = null;
         } else if (ev.text === "已保存 " + savingModel.name) {
+          const saved = savingModel;
           savingModel = null;
-          editing = null;
+          saved.done?.();
         }
       }
       const body = block(ev.level === "error" ? "出错" : ev.level === "warn" ? "注意" : "提示", "block--note");
@@ -1343,7 +1329,6 @@ function handle(ev) {
       closeThinking();
       dropAsk();
       showShelf(false);
-      showBotShop(false);
       dropUnread();
       showHistory(ev.history);
       break;
@@ -1656,10 +1641,10 @@ let termOn = false;
 const ANSI_KEYS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
   "brightBlack", "brightRed", "brightGreen", "brightYellow", "brightBlue", "brightMagenta", "brightCyan", "brightWhite"];
 const ANSI = {
-  dark: ["#969BA4", "#FF9396", "#61D9A5", "#E9CE82", "#99C4FF", "#C4B7FF", "#76D8E7", "#D2D4D9",
-    "#B6BBC3", "#FFB7BA", "#8BEACA", "#F4DEAA", "#B9D7FF", "#DECEFF", "#9BE7F1", "#F5F5F7"],
-  light: ["#565A62", "#B72131", "#076B49", "#815512", "#145BB7", "#6441A5", "#006777", "#383B42",
-    "#40434B", "#9E182D", "#045C3D", "#6A4309", "#0B4592", "#503484", "#005564", "#141518"],
+  dark: ["#A1A1A6", "#FF9398", "#56D38A", "#E4AE76", "#5C98FF", "#D8AFE9", "#76D8E7", "#EDEDED",
+    "#C2C2C8", "#FFB3B7", "#89D9A6", "#F0C89A", "#9BBCFF", "#E6C8F3", "#9BE7F1", "#FFFFFF"],
+  light: ["#5C5C63", "#A8242E", "#157347", "#986029", "#2563EB", "#654976", "#1D6B7A", "#26262A",
+    "#404046", "#8C1D26", "#0E5A36", "#7A4C1F", "#1D4ED8", "#503460", "#145360", "#0D0D0D"],
 };
 
 function termTheme() {
@@ -1724,7 +1709,6 @@ function showTerm(on) {
   syncHello();
   if (!on) { if (wasFocused) $("act-term").focus(); return; }
   if (shelfOpen()) showShelf(false);
-  if (botShopOpen()) showBotShop(false);
   closeMenus();
   openTerm();
   refitTerminal();
@@ -1734,23 +1718,38 @@ function showTerm(on) {
 $("act-term").onclick = () => showTerm(!termOn);
 $("term-close").onclick = () => { showTerm(false); $("act-term").focus(); };
 
-const shelf = { tab: "general", find: "", pick: {}, want: "",
+const shelf = { tab: "models", find: "", pick: {}, want: "",
                 data: { general: [], skills: [], tools: [], mcp: [], profiles: [] },
                 bodies: {}, got: false, draft: {} };
 
+const MODEL_SETTINGS = [
+  { name: "模型与订阅", view: "hub" },
+  { name: "官方客户端", view: "clients" },
+];
+const FILTERED_SETTINGS = new Set(["skills", "tools", "mcp"]);
+const connectionHost = document.createElement("div");
+connectionHost.className = "connection-detail";
+let connectionView = null;
+
+function showConnectionView(view) {
+  if (view === connectionView) return;
+  connectionView = view;
+  studio?.showConnections(view ? connectionHost : null, view);
+}
+
 function shelfOpen() { return !$("shelf").hidden; }
 
-let shelfFocus;
 function showShelf(on) {
   if (on === shelfOpen()) return;
   if (on) {
-    shelfFocus = document.activeElement;
-    if (botShopOpen()) showBotShop(false);
     closeMenus();
   }
   conversation.hidden = on;
   $("shelf").hidden = !on;
-  if (on) delete $("shelf-pane").parentElement.dataset.detail;
+  if (on) {
+    delete $("shelf-pane").parentElement.dataset.detail;
+    if (shelf.tab === "models") shelf.pick.models = MODEL_SETTINGS[0].name;
+  }
   $("nav-shelf").setAttribute("aria-pressed", String(on));
   if (on) {
     if (termOn) showTerm(false);
@@ -1759,8 +1758,14 @@ function showShelf(on) {
     send({ op: "profiles" });
     send({ op: "settings" });
     drawShelf();
-    $("shelf-find").focus();
-  } else returnFocus(shelfFocus);
+    if (shelf.tab === "models") revealDetail($("shelf-pane"));
+    if (!document.activeElement.closest("#shelf")) {
+      ($("shelf-find").hidden ? $("settings-" + shelf.tab) : $("shelf-find")).focus();
+    }
+  } else {
+    showConnectionView(null);
+    inputEl.focus();
+  }
 }
 
 function shelfRows() {
@@ -1768,6 +1773,7 @@ function shelfRows() {
   const rows = shelf.tab === "general"
     ? SETTINGS.filter((r) => conf || r.local)
         .map((r) => ({ name: r.name, description: r.about, on: true }))
+    : shelf.tab === "models" ? MODEL_SETTINGS.map(row => ({ ...row, on: true }))
     : (shelf.data[shelf.tab] || []);
   if (!want) return rows;
   return rows.filter((r) =>
@@ -1778,8 +1784,8 @@ function drawShelf() {
   $("n-skills").textContent = shelf.data.skills.length || "";
   $("n-tools").textContent = shelf.data.tools.length || "";
   $("n-mcp").textContent = shelf.data.mcp.length || "";
-  $("n-profiles").textContent = shelf.data.profiles.length || "";
   const FOOT = {
+    models: ["", ""],
     general: ["按一下就生效，跟在终端敲那条斜杠命令是同一回事",
               "密钥只进不出：存下之后界面再也读不到它"],
     profiles: ["一份档案就是 ~/.config/feiyu/profiles/ 下的一个 .md",
@@ -1790,7 +1796,9 @@ function drawShelf() {
         "关掉的东西既不进它的上下文，也调不出来。改动立刻生效。"];
   $("shelf-where").textContent = foot[0];
   $("shelf-hint").textContent = foot[1];
+  $("shelf").querySelector(".shelf__foot").hidden = shelf.tab === "models";
   const list = $("shelf-list");
+  const previousRow = list.contains(document.activeElement) ? document.activeElement.closest("[data-setting]")?.dataset.setting : "";
   list.textContent = "";
   const rows = shelfRows();
   if (!rows.length) {
@@ -1799,6 +1807,7 @@ function drawShelf() {
     li.textContent = !shelf.got ? "读取中…"
       : shelf.find ? "没有对得上的" : emptyWord(shelf.tab);
     list.append(li);
+    showConnectionView(null);
     $("shelf-pane").textContent = "";
     return;
   }
@@ -1812,6 +1821,7 @@ function drawShelf() {
     const li = document.createElement("li");
     li.className = "shelf__row";
     li.dataset.on = row.on ? "1" : "0";
+    li.dataset.setting = row.name;
     li.setAttribute("aria-current", String(row.name === shelf.pick[shelf.tab]));
     const left = document.createElement("div");
     left.innerHTML = `<div class="shelf__name"></div><div class="shelf__meta"></div>`;
@@ -1824,6 +1834,14 @@ function drawShelf() {
       now.textContent = spec && (conf || spec.local) ? spec.meta(conf) : "";
       if (now.textContent) now.title = now.textContent;
       li.append(left, now);
+    } else if (shelf.tab === "models") {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "shelf-model-category";
+      button.setAttribute("aria-pressed", li.getAttribute("aria-current"));
+      button.textContent = row.name;
+      li.classList.add("shelf__row--model");
+      li.append(button);
     } else if (shelf.tab === "profiles") {
       const mark = document.createElement("span");
       mark.className = "pick-dot";
@@ -1844,8 +1862,12 @@ function drawShelf() {
       };
       li.append(left, sw);
     }
-    li.onclick = () => { shelf.pick[shelf.tab] = row.name; drawShelf(); revealDetail($("shelf-pane")); };
-    activateRow(li);
+    li.onclick = () => {
+      shelf.pick[shelf.tab] = row.name;
+      drawShelf();
+      revealDetail($("shelf-pane"));
+    };
+    if (shelf.tab !== "models") activateRow(li);
     list.append(li);
   });
   if (shelf.tab === "profiles" && !shelf.find) {
@@ -1854,7 +1876,12 @@ function drawShelf() {
     list.append(row);
   }
   drawShelfPane(rows.find((r) => r.name === shelf.pick[shelf.tab]));
-  detailBack($("shelf-pane"));
+  if (!$("shelf-pane").querySelector(".shelf__back")) detailBack($("shelf-pane"));
+  if (previousRow && document.activeElement === document.body) {
+    const old = [...list.children].find(row => row.dataset.setting === previousRow);
+    (old?.querySelector(".shelf-model-category") || old)?.focus();
+  }
+  list.fluidHover?.refresh();
 }
 
 function newProfileRow() {
@@ -1884,18 +1911,16 @@ function newProfileRow() {
 const KIND_OF = { skills: "skill", tools: "tool", mcp: "mcp" };
 
 const THEMES = [
-  { key: "light", label: "浅色", about: "明亮的背景，清晰的阅读层次" },
-  { key: "dark", label: "深色", about: "柔和的深色背景，适合低光环境" },
+  { key: "light", label: "浅色", about: "纯白底色、高对比黑字" },
+  { key: "dark", label: "深色", about: "纯黑底色、低眩光高对比" },
   { key: "system", label: "跟随系统", about: "随系统自动切换浅色与深色" },
 ];
 function theme() { return window.BiscuitTheme.preference; }
 function setTheme(name) { window.BiscuitTheme.set(name); }
 window.addEventListener("biscuit:theme", () => {
   if (term) term.options.theme = termTheme();
+  if (shelfOpen()) drawShelf();
 });
-
-let bots = { rows: [], current: "" };
-let botPick = null;      // 编辑器里选中哪个；"" 表示在新建
 
 function revealDetail(pane) {
   pane.parentElement.dataset.detail = "";
@@ -1910,53 +1935,10 @@ function detailBack(pane) {
   button.textContent = "← 返回列表";
   button.onclick = () => {
     delete pane.parentElement.dataset.detail;
-    pane.previousElementSibling.querySelector('[aria-current="true"], [tabindex="0"]')?.focus();
+    const row = pane.previousElementSibling.querySelector('[aria-current="true"], [tabindex="0"]');
+    (row?.querySelector(".shelf-model-category") || row)?.focus();
   };
   pane.prepend(button);
-}
-
-function drawBots() {
-  const list = $("bots");
-  list.textContent = "";
-  bots.rows.forEach((row) => {
-    const li = document.createElement("li");
-    li.className = "talk talk--bot";
-    li.setAttribute("aria-current", String(!!row.on));
-    li.innerHTML = `<div class="talk__title"></div><div class="talk__sub"></div>`;
-    li.querySelector(".talk__title").textContent = row.name;
-    li.querySelector(".talk__sub").textContent =
-      [row.description, row.model, row.mode && row.mode + " 模式"]
-        .filter(Boolean).join(" · ");
-    const edit = document.createElement("button");
-    edit.type = "button";
-    edit.className = "bot__edit";
-    edit.textContent = "改";
-    edit.onclick = (e) => { e.stopPropagation(); botPick = row.name; showBotShop(true); };
-    edit.setAttribute("aria-label", "编辑 " + row.name);
-    li.insertBefore(edit, li.lastElementChild);
-    li.onclick = () => send({ op: "bot", do: "start", name: row.name });
-    activateRow(li);
-    list.append(li);
-  });
-
-  const make = document.createElement("li");
-  make.className = "talk talk--new";
-  make.innerHTML = `<div class="talk__title">＋ 新建机器人</div>`
-                 + `<div class="talk__sub">人格 + 模型 + 权限模式，一键开一段</div>`;
-  make.onclick = () => { botPick = ""; showBotShop(true); };
-  activateRow(make);
-  list.append(make);
-
-  if (bots.current) {
-    const off = document.createElement("li");
-    off.className = "talk talk--bot";
-    off.innerHTML = `<div class="talk__title">摘掉「${esc(bots.current)}」</div>`
-                  + `<div class="talk__sub">开一段不套人格的新对话</div>`;
-    off.onclick = () => send({ op: "bot", do: "start", name: "" });
-    activateRow(off);
-    list.append(off);
-  }
-  if (botShopOpen()) drawBotShop();
 }
 
 function showTalkSearch(on) {
@@ -1970,170 +1952,6 @@ function showTalkSearch(on) {
   }
 }
 
-function setSideTab(which) {
-  $("side-talks").hidden = which !== "talks";
-  $("side-bots").hidden = which !== "bots";
-  $("toggle-find").hidden = which !== "talks";
-  if (which !== "talks") showTalkSearch(false);
-  $("side-tabs").querySelectorAll(".side__tab").forEach((b) =>
-    b.setAttribute("aria-pressed", String(b.dataset.side === which)));
-  if (which === "bots") send({ op: "bots" });
-}
-
-$("side-tabs").onclick = (e) => {
-  const tab = e.target.closest(".side__tab");
-  if (tab) setSideTab(tab.dataset.side);
-};
-
-function botShopOpen() { return !$("botshop").hidden; }
-
-let botFocus;
-function showBotShop(on) {
-  if (on === botShopOpen()) return;
-  if (on) {
-    botFocus = document.activeElement;
-    if (shelfOpen()) showShelf(false);
-    if (termOn) showTerm(false);
-    closeMenus();
-    if (drawerMode) setSide(false, false);
-  }
-  conversation.hidden = on;
-  $("botshop").hidden = !on;
-  if (on) { send({ op: "bots" }); drawBotShop(); revealDetail($("bot-pane")); }
-  else returnFocus(botFocus);
-}
-
-$("bot-close").onclick = () => showBotShop(false);
-$("bot-find").oninput = () => drawBotShop();
-
-const BOT_FIELDS = [
-  ["name", "名字", "侧栏里显示成这个", "text"],
-  ["description", "一句话", "这个机器人是干嘛的", "text"],
-  ["model", "模型", "留空就用当前那条", "pick-model"],
-  ["mode", "权限模式", "留空就不改", "pick-mode"],
-  ["style", "回答风格", "留空就不改", "pick-style"],
-];
-
-function drawBotShop() {
-  const list = $("bot-list");
-  const pane = $("bot-pane");
-  list.textContent = "";
-  pane.textContent = "";
-  const want = $("bot-find").value.trim().toLowerCase();
-  const rows = bots.rows.filter((r) =>
-    !want || (r.name + " " + (r.description || "")).toLowerCase().includes(want));
-  rows.forEach((row) => {
-    const li = document.createElement("li");
-    li.className = "shelf__row";
-    li.setAttribute("aria-current", String(row.name === botPick));
-    li.innerHTML = `<div><div class="shelf__name"></div><div class="shelf__meta"></div></div>`;
-    li.querySelector(".shelf__name").textContent = row.name;
-    li.querySelector(".shelf__meta").textContent =
-      [row.model, row.mode].filter(Boolean).join(" · ") || "跟当前一样";
-    li.onclick = () => { botPick = row.name; drawBotShop(); revealDetail(pane); };
-    activateRow(li);
-    list.append(li);
-  });
-  const make = document.createElement("li");
-  make.className = "shelf__row shelf__row--new";
-  make.innerHTML = `<div><div class="shelf__name">＋ 新建一个</div>`
-                 + `<div class="shelf__meta">起一个新机器人</div></div>`;
-  make.onclick = () => { botPick = ""; drawBotShop(); revealDetail(pane); };
-  activateRow(make);
-  list.append(make);
-
-  const row = bots.rows.find((r) => r.name === botPick) || {};
-  const head = document.createElement("h2");
-  head.textContent = botPick || "新建一个机器人";
-  const lead = document.createElement("p");
-  lead.className = "lead";
-  lead.textContent = "点侧栏里的它 = 开一段新对话，连模型和权限模式一起带上。"
-                   + "人格设定每一轮都会发给模型，别写太长。";
-  pane.append(head, lead);
-  detailBack(pane);
-
-  const got = {};
-  const box = document.createElement("div");
-  box.className = "form";
-  BOT_FIELDS.forEach(([key, label, hint, kind]) => {
-    const line = document.createElement("label");
-    line.className = "form__row";
-    line.innerHTML = `<span class="form__name"></span>`;
-    line.querySelector(".form__name").textContent = label;
-    let input;
-    if (kind === "text") {
-      input = document.createElement("input");
-      input.className = "line";
-      input.value = row[key] ?? "";
-      input.placeholder = hint;
-      input.spellcheck = false;
-      if (key === "name" && botPick) input.readOnly = true;
-    } else {
-      input = document.createElement("select");
-      input.className = "line";
-      const opts = kind === "pick-model" ? (conf ? conf.models : [])
-                 : kind === "pick-mode" ? (conf ? conf.modes.map((m) => m.key) : [])
-                 : (conf ? conf.styles.map((m) => m.key) : []);
-      [""].concat(opts).forEach((v) => {
-        const o = document.createElement("option");
-        o.value = v;
-        o.textContent = v || "（不改）";
-        if ((row[key] || "") === v) o.selected = true;
-        input.append(o);
-      });
-    }
-    input.onkeydown = (e) => { if (e.key === "Escape") e.stopPropagation(); };
-    got[key] = input;
-    line.append(input);
-    box.append(line);
-  });
-
-  const soul = document.createElement("textarea");
-  soul.className = "soul";
-  soul.spellcheck = false;
-  soul.placeholder = "你是……（在这里写这个机器人的人格：它是谁、怎么说话、什么不做）";
-  const cached = shelf.bodies["机器人:" + botPick];
-  soul.value = botPick ? (cached === undefined ? "读取中…" : cached) : "";
-  if (botPick && cached === undefined) send({ op: "detail", kind: "bot", name: botPick });
-  box.append(soul);
-  pane.append(box);
-
-  const acts = document.createElement("div");
-  acts.className = "acts";
-  const save = document.createElement("button");
-  save.type = "button";
-  save.className = "act act--go";
-  save.textContent = "保存";
-  save.onclick = () => {
-    const name = (got.name.value || "").trim();
-    if (!name) return;
-    const out = { body: soul.value };
-    ["description", "model", "mode", "style"].forEach((k) => { out[k] = got[k].value; });
-    delete shelf.bodies["机器人:" + name];
-    botPick = name;
-    send({ op: "bot", do: "save", name, row: out });
-  };
-  const go = document.createElement("button");
-  go.type = "button";
-  go.className = "act";
-  go.textContent = "开一段";
-  go.disabled = !botPick;
-  go.onclick = () => { showBotShop(false); send({ op: "bot", do: "start", name: botPick }); };
-  acts.append(save, go);
-  if (botPick) {
-    const gone = document.createElement("button");
-    gone.type = "button";
-    gone.className = "act act--gone";
-    gone.textContent = "删掉";
-    const name = botPick;
-    gone.onclick = () => confirmDelete(`删除机器人「${name}」？`, () => {
-      send({ op: "bot", do: "drop", name });
-    });
-    acts.append(gone);
-  }
-  pane.append(acts);
-}
-
 let conf = null;
 
 const SETTINGS = [
@@ -2144,9 +1962,6 @@ const SETTINGS = [
     about: "它动手之前要不要先问你" },
   { key: "style", name: "回答风格", meta: (c) => label(c.styles, c.style),
     about: "只影响它怎么说话，不换模型" },
-  { key: "model", name: "模型", meta: (c) => c.model || "没设置",
-    about: "主对话用哪一条配置。可以在这儿加、改、删 —— "
-         + "已经存下的 key 不会发回来，所以改别的时候留空就是不动它" },
   { key: "helper", name: "旁活模型", meta: (c) => c.helper || "跟主模型一样",
     about: "压缩摘要、子 agent、网页提炼用哪条便宜的。省的是这些看不见的开销" },
   { key: "sandbox", name: "bash 沙箱", meta: (c) => c.sandbox.real
@@ -2187,7 +2002,7 @@ function pickRow(now, options, onPick) {
   return box;
 }
 
-function drawSetting(pane, key, modelEditor) {
+function drawSetting(pane, key) {
   const c = conf;
   if (key === "theme") {
     const head = document.createElement("h2");
@@ -2211,8 +2026,6 @@ function drawSetting(pane, key, modelEditor) {
     pane.append(pickRow(c.mode, c.modes, (k) => tune("/mode " + k)));
   } else if (key === "style") {
     pane.append(pickRow(c.style, c.styles, (k) => tune("/style " + k)));
-  } else if (key === "model") {
-    drawModels(pane, modelEditor);
   } else if (key === "helper") {
     pane.append(pickRow(c.helper || "off",
       [{ key: "off", label: "跟主模型一样", about: "不额外省，也不多一条配置要管" }]
@@ -2243,77 +2056,17 @@ function drawSetting(pane, key, modelEditor) {
 }
 
 let models = null;
-let editing = null; // "" opens a new configuration.
 let savingModel = null;
 
-function drawModels(pane, existing) {
-  if (!models) {
-    const wait = document.createElement("p");
-    wait.className = "note";
-    wait.textContent = "读取中…";
-    pane.append(wait);
-    send({ op: "models" });
-    return;
-  }
-  if (!models.trusted) {
-    const why = document.createElement("p");
-    why.className = "note";
-    why.dataset.level = "warn";
-    why.textContent = "这是开发用的浏览器入口，改不了密钥。桌面端窗口里可以改。";
-    pane.append(why);
-  }
-  const list = document.createElement("div");
-  list.className = "opts";
-  models.rows.forEach((row) => {
-    const one = document.createElement("div");
-    one.className = "opt opt--model" + (row.using ? " opt--now" : "");
-    const choose = document.createElement("button");
-    choose.type = "button";
-    choose.className = "opt__name";
-    choose.textContent = row.name;
-    choose.setAttribute("aria-pressed", String(!!row.using));
-    choose.onclick = () => tune("/model " + row.name);
-    const about = document.createElement("span");
-    about.className = "opt__about";
-    about.textContent = [row.model, row.vision && "认图", row.helper && "旁活用它",
-      !row.has_key && (row.account ? "已退出" : "没有 key")].filter(Boolean).join(" · ");
-    const edit = document.createElement("button");
-    edit.type = "button";
-    edit.className = "opt__edit";
-    edit.textContent = "编辑";
-    edit.setAttribute("aria-label", "编辑模型 " + row.name);
-    edit.disabled = !models.trusted;
-    if (row.plan || row.account) {
-      edit.textContent = "管理";
-      edit.setAttribute("aria-label", "管理订阅 " + row.name);
-      edit.onclick = openConnections;
-      choose.disabled = !row.has_key;
-    } else edit.onclick = () => { editing = row.name; drawShelf(); };
-    one.append(choose, about, edit);
-    list.append(one);
-  });
-  pane.append(list);
-
-  const acts = document.createElement("div");
-  acts.className = "acts";
-  const add = document.createElement("button");
-  add.type = "button";
-  add.className = "act";
-  add.textContent = "＋ 加一条";
-  add.disabled = !models.trusted;
-  add.onclick = () => { editing = ""; drawShelf(); };
-  const subscriptions = document.createElement("button");
-  subscriptions.type = "button";
-  subscriptions.className = "act";
-  subscriptions.textContent = "模型与订阅";
-  subscriptions.onclick = openConnections;
-  subscriptions.disabled = !models.trusted;
-  acts.append(add, subscriptions);
-  pane.append(acts);
-
-  if (editing === null && models.trusted && !models.rows.length && !formDismissed) editing = "";
-  add.hidden = editing !== null && models.trusted;
-  if (editing !== null && models.trusted) pane.append(existing?.modelForm?.name === editing ? existing : modelForm());
+function mountModelForm(host, name, onClose) {
+  const form = modelForm(name, onClose);
+  host.replaceChildren(form);
+  if (name) form.modelForm.got.base_url.focus();
+  return () => {
+    form.modelForm.got.key.value = "";
+    form.modelForm.invalidate();
+    host.replaceChildren();
+  };
 }
 
 const KEY_FIELDS = [
@@ -2336,36 +2089,42 @@ const PRESETS = [
 ];
 
 let modelAsk = 0;
-let modelRows = [];
-let formDismissed = false;
+
+function selectShelfTab(tab) {
+  shelf.tab = tab;
+  shelf.find = "";
+  shelf.want = "";
+  $("shelf-find").value = "";
+  $("shelf-find").hidden = !FILTERED_SETTINGS.has(tab);
+  if (tab === "models") shelf.pick.models = MODEL_SETTINGS[0].name;
+  delete $("shelf-pane").parentElement.dataset.detail;
+  [...$("shelf-tabs").querySelectorAll(".tab")].forEach(button => {
+    const selected = button.dataset.tab === tab;
+    button.setAttribute("aria-selected", String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  });
+  $("settings-panel").setAttribute("aria-labelledby", "settings-" + tab);
+  $("shelf-tabs").fluidHover?.refresh();
+}
 
 function openGeneralSetting(name) {
-  shelf.tab = "general";
+  selectShelfTab("general");
   shelf.want = name;
   shelf.pick.general = name;
-  [...$("shelf-tabs").children].forEach((b) =>
-    b.setAttribute("aria-selected", String(b.dataset.tab === "general")));
   showShelf(true);
   drawShelf();
   revealDetail($("shelf-pane"));
 }
 
-function openModelSetup() {
-  editing = "";
-  openGeneralSetting("模型");
-  send({ op: "models" });
-}
-
-function modelForm() {
-  ++modelAsk;
-  modelRows = [];
+function modelForm(editing = "", onClose = () => {}) {
+  let modelRows = [];
   const row = models.rows.find((r) => r.name === editing) || {};
   const box = document.createElement("div");
   box.className = "form";
   const head = document.createElement("div");
   head.className = "rules__head";
-  head.textContent = editing ? "改 " + editing : "加一条";
-  box.append(head);
+  head.textContent = "编辑 " + editing;
+  if (editing) box.append(head);
 
   const got = {};
   const hint = document.createElement("span");
@@ -2436,7 +2195,7 @@ function modelForm() {
       : row.has_key ? "已设置，留空就不动" : editing ? hintText : "贴上那一家给你的 key";
     input.spellcheck = false;
     if (key === "name" && editing) input.readOnly = true;
-    input.onkeydown = (e) => { if (e.key === "Escape") e.stopPropagation(); };
+    if (key === "key") input.autocomplete = "off";
     got[key] = input;
     if (key === "model") {
       const field = document.createElement("div");
@@ -2451,9 +2210,7 @@ function modelForm() {
   });
 
   let request = null;
-  const context = () => JSON.stringify([got.base_url.value.trim(), pickKind.value, got.key.value.trim()]);
   const invalidate = () => {
-    ++modelAsk;
     request = null;
     modelRows = [];
     picks.replaceChildren();
@@ -2470,18 +2227,32 @@ function modelForm() {
   };
   const askModels = () => {
     invalidate();
-    request = { ticket: modelAsk, context: context() };
     const base = got.base_url.value.trim();
-    hint.textContent = "正在问 " + (base ? base.replace(/^https?:\/\//, "").split("/")[0]
-      : pickKind.value === "anthropic" ? "api.anthropic.com" : "api.openai.com") + " 要模型清单…";
-    send({ op: "model_list", ticket: modelAsk, kind: pickKind.value, base_url: base,
-           key: got.key.value.trim(), name: editing || "" });
+    const key = got.key.value.trim();
+    const kind = pickKind.value;
+    const ticket = ++modelAsk;
+    request = { ticket, matches: () => base === got.base_url.value.trim()
+      && key === got.key.value.trim() && kind === pickKind.value };
+    hint.textContent = "正在读取模型清单…";
+    send({ op: "model_list", ticket, kind, base_url: base, key, name: editing });
   };
   list.onclick = askModels;
   got.key.addEventListener("input", () => { invalidate(); applyCapabilities(); });
   got.base_url.addEventListener("input", endpointChanged);
-  box.modelForm = { name: editing, got, picks, hint, refreshPicks, accepts: ticket =>
-    !!request && request.ticket === ticket && request.context === context() };
+  box.modelForm = { got, picks, invalidate, accepts: ticket => request?.ticket === ticket && request.matches(),
+    receive(ev) {
+      if (!ev.ok) {
+        modelRows = [];
+        picks.hidden = true;
+        hint.dataset.level = "error";
+        hint.textContent = String(ev.error || "拉不到模型清单");
+        return;
+      }
+      modelRows = rowsOf(ev.rows).filter(row => typeof row.id === "string");
+      hint.removeAttribute("data-level");
+      refreshPicks();
+    },
+  };
 
   const kind = document.createElement("label");
   kind.className = "form__row";
@@ -2536,7 +2307,7 @@ function modelForm() {
     } else if (modelRows.length) {
       hint.textContent = `已读取 ${modelRows.length} 个模型，点选以填写接口提供的能力`;
     }
-    drawPicks(picks, got, refreshPicks);
+    drawPicks(modelRows, picks, got, refreshPicks);
   }
 
   const price = document.createElement("label");
@@ -2576,8 +2347,20 @@ function modelForm() {
     save.disabled = true;
     saveError.hidden = true;
     saveError.textContent = "";
-    const current = { name: out.name, fail: message => {
+    const current = { name: out.name, done: () => {
+      if (!box.isConnected) return;
+      got.key.value = "";
+      if (editing) onClose();
+      else {
+        for (const key of ["model", "name", "limit", "max_tokens"]) got[key].value = "";
+        save.disabled = false;
+        saveError.setAttribute("role", "status");
+        saveError.textContent = "已保存";
+        saveError.hidden = false;
+      }
+    }, fail: message => {
       save.disabled = false;
+      saveError.setAttribute("role", "alert");
       saveError.textContent = message;
       saveError.hidden = false;
     }};
@@ -2594,27 +2377,16 @@ function modelForm() {
   cancel.type = "button";
   cancel.className = "act";
   cancel.textContent = "取消";
-  cancel.onclick = () => { invalidate(); savingModel = null; editing = null; formDismissed = true; drawShelf(); };
-  acts.append(save, cancel);
-  if (editing) {
-    const gone = document.createElement("button");
-    gone.type = "button";
-    gone.className = "act act--gone";
-    gone.textContent = "删掉";
-    const name = editing;
-    gone.onclick = () => confirmDelete(`删除模型配置「${name}」？`, () => {
-      invalidate();
-      send({ op: "key_drop", name });
-    });
-    acts.append(gone);
-  }
+  cancel.onclick = onClose;
+  acts.append(save);
+  if (editing) acts.append(cancel);
   box.append(acts, saveError);
   return box;
 }
 
 const PICKS_SHOWN = 100;
 
-function drawPicks(picks, got, refreshPicks) {
+function drawPicks(modelRows, picks, got, refreshPicks) {
   const want = got.model.value.trim().toLowerCase();
   const keep = modelRows.filter((r) => !want || r.id.toLowerCase().includes(want));
   picks.textContent = "";
@@ -2644,21 +2416,9 @@ function drawPicks(picks, got, refreshPicks) {
 }
 
 function gotModelList(ev) {
-  if (ev.ticket !== modelAsk) return;           // 早先那次问的，字段已经改过了
-  const form = $("shelf-pane").querySelector(".form");
-  if (!form || !form.modelForm || !form.modelForm.accepts(ev.ticket)) return;
-  const { picks, hint } = form.modelForm;
-  if (!ev.ok) {
-    modelRows = [];
-    picks.hidden = true;
-    hint.dataset.level = "error";
-    hint.textContent = String(ev.error || "拉不到模型清单");
-    return;
-  }
-  modelRows = rowsOf(ev.rows).filter((r) => typeof r.id === "string");
-  hint.removeAttribute("data-level");
-  hint.textContent = `拉到 ${ev.total || modelRows.length} 个模型，点一个填进去`;
-  form.modelForm.refreshPicks();
+  const form = [...$("shelf-pane").querySelectorAll(".form")]
+    .find(node => node.modelForm?.accepts(ev.ticket));
+  form?.modelForm.receive(ev);
 }
 
 function oneLine(value, hint, onSave) {
@@ -2676,7 +2436,6 @@ function oneLine(value, hint, onSave) {
   save.onclick = () => onSave(box.value.trim());
   box.onkeydown = (e) => {
     if (e.key === "Enter") { e.preventDefault(); onSave(box.value.trim()); }
-    if (e.key === "Escape") e.stopPropagation();     // 别顺手把面板关了
   };
   wrap.append(box, save);
   return wrap;
@@ -2746,12 +2505,17 @@ function rowMeta(row) {
 
 function drawShelfPane(row) {
   const pane = $("shelf-pane");
-  const modelEditor = pane.querySelector(".form");
+  if (shelf.tab === "models" && row) {
+    if (!pane.contains(connectionHost)) pane.replaceChildren(connectionHost);
+    showConnectionView(row.view);
+    return;
+  }
+  showConnectionView(null);
   pane.textContent = "";
   if (!row) return;
   if (shelf.tab === "general") {
     const spec = SETTINGS.find((r) => r.name === row.name);
-    if (spec && (conf || spec.local)) drawSetting(pane, spec.key, modelEditor);
+    if (spec && (conf || spec.local)) drawSetting(pane, spec.key);
     return;
   }
   const head = document.createElement("h2");
@@ -2878,11 +2642,21 @@ $("shelf-find").oninput = (e) => { shelf.find = e.target.value; drawShelf(); };
 $("shelf-tabs").onclick = (e) => {
   const tab = e.target.closest(".tab");
   if (!tab) return;
-  shelf.tab = tab.dataset.tab;
-  delete $("shelf-pane").parentElement.dataset.detail;
-  [...$("shelf-tabs").children].forEach((b) =>
-    b.setAttribute("aria-selected", String(b === tab)));
+  selectShelfTab(tab.dataset.tab);
   drawShelf();
+};
+
+$("shelf-tabs").onkeydown = event => {
+  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  const tabs = [...$("shelf-tabs").querySelectorAll(".tab")];
+  const current = tabs.indexOf(event.target);
+  if (current < 0) return;
+  event.preventDefault();
+  const step = event.key === "ArrowLeft" ? -1 : 1;
+  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+    (current + step + tabs.length) % tabs.length;
+  tabs[next].click();
+  tabs[next].focus();
 };
 
 const DESK_KEY = "feiyu.desks";
@@ -3065,8 +2839,9 @@ function renderTalks() {
 
   const list = $("talks");
   if (!rest.length) {
-    list.innerHTML = needle ? '<li class="side__empty">没有匹配的会话</li>' :
-      top.length ? "" : '<li class="side__empty">还没有会话</li>';
+    list.innerHTML = needle ? '<li class="side__empty">没有匹配的会话</li>' : "";
+    $("pinned").fluidHover?.refresh();
+    list.fluidHover?.refresh();
     return;
   }
   const now = new Date();
@@ -3088,6 +2863,8 @@ function renderTalks() {
     for (const row of rows) fragment.append(talkRow(row, currentTalk));
   }
   list.replaceChildren(fragment);
+  $("pinned").fluidHover?.refresh();
+  list.fluidHover?.refresh();
 }
 
 function sessionDay(date) {
@@ -3219,7 +2996,6 @@ window.addEventListener("resize", positionStatus);
 new ResizeObserver(positionStatus).observe(statusPanel);
 document.addEventListener("pointerdown", event => {
   if (!statusPanel.contains(event.target) && !statusTriggers.some(node => node.contains(event.target))) closeStatus();
-  if (!suggestions.contains(event.target) && !$("attach").contains(event.target)) showAttachments(false);
 }, true);
 $("status-approval").onclick = () => {
   closeStatus();
@@ -3243,10 +3019,9 @@ document.addEventListener("feiyu:show-updates", () => {
 });
 
 function syncDrawerFocus() {
-  if ($("startup")) return;
   const sideLayer = drawerMode && document.body.dataset.side === "on";
   const fileLayer = COMPACT.matches && document.body.dataset.files === "on";
-  for (const panel of [conversation, $("shelf"), $("botshop")]) panel.inert = sideLayer || fileLayer;
+  for (const panel of [conversation, $("shelf")]) panel.inert = sideLayer || fileLayer;
   $("side").inert = document.body.dataset.side === "off" || fileLayer && !sideLayer;
   const files = document.querySelector(".files-panel");
   if (files) files.inert = sideLayer;
@@ -3417,15 +3192,14 @@ function inbound(raw) {
   try { ev = JSON.parse(raw); } catch { return; }
   try {
     handle(ev);
-  } catch (err) {
-    console.error("[feiyu] 这条事件没处理完：", ev && ev.kind, err);
+  } catch {
+    console.error("[feiyu] 这条事件没处理完");
     closeSaying();
     toolBlocks.clear();
     toolSeen.clear();
     pendingPreview = null;
     block("出错", "block--note").innerHTML =
-      `<p class="note" data-level="error">界面没接住一条 ${esc(String(ev && ev.kind))} 事件：` +
-      `${esc(String((err && err.message) || err))}<br>对话本身没事，接着说就行。</p>`;
+      '<p class="note" data-level="error">界面未能读取一条事件，可以继续对话。</p>';
   }
 }
 
@@ -3616,7 +3390,6 @@ function paint() {
     el.onmousedown = (e) => { e.preventDefault(); pick(n); };
     return el;
   }));
-  showAttachments(false);
   showSoft(paletteEl);
   inputEl.setAttribute("aria-activedescendant", "input-option-" + palIndex);
   inputEl.setAttribute("aria-controls", "palette");
@@ -3644,7 +3417,7 @@ function positionMenu(el) {
   if (el.hidden) return;
   const box = $("composer").getBoundingClientRect();
   const area = conversation.getBoundingClientRect();
-  const anchor = (el === modelsEl ? modelPill : el === suggestions ? $("attach") : inputEl).getBoundingClientRect();
+  const anchor = (el === modelsEl ? modelPill : inputEl).getBoundingClientRect();
   const above = box.top - Math.max(12, area.top + 12) - 8;
   const below = Math.min(innerHeight - 12, area.bottom - 12) - box.bottom - 8;
   const flip = above < Math.min(el.scrollHeight, 250) && below > above;
@@ -3654,19 +3427,9 @@ function positionMenu(el) {
   el.style.setProperty("--menu-left", Math.max(0, Math.min(left, box.width - el.offsetWidth)) + "px");
 }
 
-function showAttachments(on, focus = false) {
-  if (on) {
-    closeMenus();
-    showSoft(suggestions);
-  } else hideSoft(suggestions);
-  $("attach").setAttribute("aria-expanded", String(on));
-  if (focus) (on ? $("upload-files") : $("attach")).focus();
-}
-
-$("attach").onclick = () => showAttachments(suggestions.hidden, true);
-$("upload-files").onclick = () => { showAttachments(false, true); $("file").click(); };
+$("attach").onclick = () => $("file").click();
 const menuSize = new ResizeObserver(() => {
-  [modelsEl, paletteEl, suggestions].forEach(positionMenu);
+  [modelsEl, paletteEl].forEach(positionMenu);
   inputEl.toggleAttribute("data-multiline", inputEl.offsetHeight > 25);
 });
 menuSize.observe(conversation);
@@ -3742,6 +3505,12 @@ inputEl.addEventListener("keydown", (e) => {
 const menu = { find: "", at: 0, moved: false, list: null, foot: null, box: null };
 const MENU_FIND_AFTER = 8;
 
+function modelSource(row) {
+  if (row.plan === "biscuit-gateway") return "Biscuit 订阅";
+  if (row.kind === "chatgpt" || row.account) return "ChatGPT 账户";
+  return row.plan ? "国内编程套餐" : "自定义 API";
+}
+
 function modelsOpen() { return !modelsEl.hidden; }
 
 function menuRows() {
@@ -3752,7 +3521,6 @@ function menuRows() {
 
 function openModels(on) {
   if (on) {
-    showAttachments(false);
     closeStatus();
     document.dispatchEvent(new Event("feiyu:close-thinking"));
     showSoft(modelsEl);
@@ -3796,7 +3564,7 @@ function openModels(on) {
   const manage = document.createElement("button");
   manage.className = "manage-connections";
   manage.type = "button";
-  manage.textContent = "模型与订阅…";
+  manage.textContent = "管理模型与订阅…";
   manage.onclick = openConnections;
   card.append(menu.box, menu.list, menu.foot, manage);
   modelsEl.append(card);
@@ -3827,7 +3595,7 @@ function drawModelsList() {
     li.innerHTML = `<span class="models__name"></span><span class="models__id"></span>`;
     li.querySelector(".models__name").textContent = row.name;
     li.querySelector(".models__id").textContent =
-      (row.account_label || row.model) + (row.vision ? " · 认图" : "") + (row.has_key ? "" : row.account ? " · 已退出" : " · 没有 key");
+      [modelSource(row), row.account_label || (row.model !== row.name && row.model)].filter(Boolean).join(" · ") + (row.vision ? " · 认图" : "") + (row.has_key ? "" : row.account ? " · 已退出" : " · 没有 key");
     if (row.using) li.insertAdjacentHTML("beforeend", `<span class="models__now">在用</span>`);
     li.onclick = () => pickModel(row);
     out.push(li);
@@ -3856,8 +3624,6 @@ function pickModel(row) {
 }
 
 modelPill.onclick = () => {
-  if (document.body.dataset.needModel && (thinkingStatus.subscription === "chatgpt" ||
-      !models?.rows?.some(row => row.has_key))) return openConnections();
   openModels(!modelsOpen());
   if (!modelsOpen()) return;
   (menu.box.hidden ? menu.list : menu.box).focus();
@@ -3889,14 +3655,12 @@ document.addEventListener("mousedown", (e) => {
 });
 function closeMenus() {
   closeStatus();
-  showAttachments(false);
   hidePalette();
   openModels(false);
   document.dispatchEvent(new Event("feiyu:close-thinking"));
 }
 document.addEventListener("feiyu:thinking", () => {
   closeStatus();
-  showAttachments(false);
   hidePalette();
   openModels(false);
   if (pendingAsk && follow) keepBottom(true);
@@ -3916,8 +3680,7 @@ document.addEventListener("keydown", event => {
   const { key } = event;
   const terminal = event.composedPath().includes($("term"));
   if (key === "Escape") {
-    if (!suggestions.hidden) showAttachments(false, true);
-    else if (!$("status-details").hidden) closeStatus(true);
+    if (!$("status-details").hidden) closeStatus(true);
     else if (!$("desks").hidden) showDesks(false, true);
     else if (modelsOpen()) openModels(false);
     else if (!paletteEl.hidden) hidePalette();
@@ -3927,9 +3690,10 @@ document.addEventListener("keydown", event => {
     } else if (innerWidth < 760 && document.body.dataset.files === "on") {
       $("act-files").click();
       $("act-files").focus();
-    } else if (shelfOpen()) showShelf(false);
-    else if (botShopOpen()) showBotShop(false);
-    else if (terminal) { showTerm(false); $("act-term").focus(); }
+    } else if (shelfOpen()) {
+      event.preventDefault();
+      showShelf(false);
+    } else if (terminal) { showTerm(false); $("act-term").focus(); }
     else if (busy) interrupt();
     return;
   }
@@ -3946,7 +3710,7 @@ document.addEventListener("keydown", event => {
 
   if (event.altKey && !event.ctrlKey && !event.metaKey && key.toLowerCase() === "a") {
     event.preventDefault();
-    showAttachments(suggestions.hidden, true);
+    $("file").click();
     return;
   }
   const at = event.composedPath()[0];
@@ -3956,9 +3720,9 @@ document.addEventListener("keydown", event => {
   if (!ask || pathSwitch || !ask.card.hasAttribute("data-armed") || ask.card.dataset.state !== "pending" || !/^[1-9]$/.test(key)) return;
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat || terminal) return;
   if (inputEl.value || !window.getSelection()?.isCollapsed || !ask.card.getClientRects().length
-      || ask.card.closest("[hidden], [inert]") || shelfOpen() || botShopOpen()
+      || ask.card.closest("[hidden], [inert]") || shelfOpen()
       || (drawerMode && document.body.dataset.side === "on")
-      || !paletteEl.hidden || modelsOpen() || !$("desks").hidden || !suggestions.hidden
+      || !paletteEl.hidden || modelsOpen() || !$("desks").hidden
       || !$("status-details").hidden || $("thinking-control").hasAttribute("data-open")) return;
   if (at !== document.body && at !== inputEl && !ask.card.contains(at)) return;
   if (at !== inputEl && at.closest("input, textarea, select, [contenteditable]")) return;
@@ -4005,8 +3769,13 @@ streamEl.addEventListener("click", async (e) => {
   if (!btn) return;
   const code = btn.closest(".code").querySelector("code");
   const said = (ok) => {
-    btn.textContent = ok ? "已复制" : "复制不了";
-    setTimeout(() => { btn.textContent = "复制"; }, 1200);
+    btn.classList.toggle("is-done", ok);
+    btn.setAttribute("aria-label", ok ? "已复制" : "复制失败");
+    clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.classList.remove("is-done");
+      btn.setAttribute("aria-label", "复制代码");
+    }, 1500);
   };
   try {
     await navigator.clipboard.writeText(code.textContent);
@@ -4023,69 +3792,6 @@ streamEl.addEventListener("click", async (e) => {
     said(ok);
   }
 });
-
-const PICKS = [
-  ["解释", "解释一下这段："],
-  ["改写", "把这段改写得更清楚："],
-  ["缩短", "把这段压短，意思别丢："],
-  ["照着做", "照这段说的做："],
-];
-
-const pickBar = document.createElement("div");
-pickBar.className = "pick-bar";
-pickBar.hidden = true;
-pickBar.innerHTML = PICKS.map(([name]) =>
-  `<button type="button" data-pick="${esc(name)}">${esc(name)}</button>`).join("");
-document.body.append(pickBar);
-
-let picked = "";
-
-function hidePick() {
-  hideSoft(pickBar);
-  picked = "";
-}
-
-function showPick() {
-  const sel = window.getSelection();
-  const text = sel && !sel.isCollapsed ? sel.toString().trim() : "";
-  if (text.length < 8 || !sel.anchorNode
-      || !streamEl.contains(sel.anchorNode.parentElement || sel.anchorNode)) {
-    return hidePick();
-  }
-  const box = sel.getRangeAt(0).getBoundingClientRect();
-  if (!box.width && !box.height) return hidePick();
-  picked = text;
-  showSoft(pickBar);
-  const w = pickBar.offsetWidth;
-  const h = pickBar.offsetHeight;
-  const x = Math.min(Math.max(8, box.left + box.width / 2 - w / 2), innerWidth - w - 8);
-  const below = box.top - h - 8 < 8;
-  const y = Math.min(Math.max(8, below ? box.bottom + 8 : box.top - h - 8), innerHeight - h - 8);
-  if (below) pickBar.dataset.below = "1";
-  else delete pickBar.dataset.below;
-  pickBar.style.left = Math.round(x) + "px";
-  pickBar.style.top = Math.round(y) + "px";
-}
-
-document.addEventListener("mouseup", (e) => {
-  if (pickBar.contains(e.target)) return;
-  setTimeout(showPick, 0);
-});
-document.addEventListener("keyup", (e) => { if (e.shiftKey) showPick(); });
-sheetEl.addEventListener("scroll", hidePick);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") hidePick(); });
-
-pickBar.onclick = (e) => {
-  const btn = e.target.closest("[data-pick]");
-  if (!btn || !picked) return;
-  const how = (PICKS.find(([name]) => name === btn.dataset.pick) || [])[1] || "";
-  inputEl.value = how + "\n\n" + picked.split("\n").map((l) => "> " + l).join("\n") + "\n\n";
-  hidePick();
-  window.getSelection().removeAllRanges();
-  inputEl.focus();
-  inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
-  inputEl.dispatchEvent(new Event("input"));
-};
 
 toEnd = document.createElement("button");
 toEnd.type = "button";
@@ -4196,19 +3902,17 @@ document.addEventListener("biscuit:mention", ({ detail }) => {
 
 studio = window.createBiscuitStudio?.(welcome, {
   send: (...args) => send(...args),
-  termTheme, pickDesk, openModelSetup,
+  termTheme, pickDesk, openConnections, mountModelForm, modelSource, closeSettings: () => showShelf(false),
   setupVerify: () => openGeneralSetting("校验命令"),
   dismissLayers() {
     if (drawerMode) setSide(false, false);
     hidePalette();
-    showAttachments(false);
     openModels(false);
     closeStatus();
     document.dispatchEvent(new Event("feiyu:close-thinking"));
   },
   draft(text) {
     if (shelfOpen()) showShelf(false);
-    if (botShopOpen()) showBotShop(false);
     if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
     const space = inputEl.selectionStart && !/\s/.test(inputEl.value[inputEl.selectionStart-1]) ? " " : "";
     inputEl.setRangeText(space + text, inputEl.selectionStart, inputEl.selectionEnd, "end");
@@ -4219,4 +3923,5 @@ studio = window.createBiscuitStudio?.(welcome, {
 syncHello();
 syncSubmit();
 connect();
-if (!$("startup")) inputEl.focus();
+window.initFluidHover?.();
+inputEl.focus();

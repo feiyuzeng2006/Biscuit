@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <title>Biscuit · 极简代码工作台</title>
+  <meta name="description" content="极简代码工作台，交付前自己验证。开源免费，原生支持自带 Key、国内编程套餐与 Biscuit Pass。" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https: http://localhost:* http://127.0.0.1:* http://[::1]:*; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="site.css" />
+</head>
+<body data-page="download">
+  <div class="reading-progress" aria-hidden="true"></div>
+  <a class="skip-link" href="#content">跳到正文</a>
+
+  <div class="site-shell blog-site">
+    <header class="site-bar">
+      <a class="brand" href="./" aria-label="Biscuit">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Biscuit</span>
+      </a>
+      <nav class="site-tools" data-fluid="x" data-fluid-items=".site-tool" aria-label="页面导航">
+        <a class="site-tool site-tool--text is-current" href="./" aria-current="page">下载</a>
+        <a class="site-tool site-tool--text" href="pass.html">Biscuit Pass</a>
+        <a class="site-tool site-tool--text" href="https://github.com/feiyuceng06-prog/Biscuit" target="_blank" rel="noreferrer noopener">GitHub</a>
+        <button type="button" id="theme-toggle" class="site-tool theme-toggle" aria-label="切换深浅色主题" title="切换深浅色主题" aria-pressed="false">
+          <svg class="theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.85 9.1A5.95 5.95 0 0 1 6.9 2.15a5.94 5.94 0 1 0 6.95 6.95Z"/>
+          </svg>
+          <svg class="theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.65"/>
+            <path d="M8 1.35v1.35m0 10.6v1.35M1.35 8H2.7m10.6 0h1.35M3.3 3.3l.95.95m7.5 7.5.95.95m0-9.4-.95.95m-7.5 7.5-.95.95"/>
+          </svg>
+        </button>
+      </nav>
+    </header>
+
+    <main id="content">
+      <header class="hero" id="top">
+        <span class="hero-ver mono">v0.96.0 · MIT 开源</span>
+        <h1 class="hero-title">极简代码工作台，交付前自己验证。</h1>
+        <p class="hero-lead">
+          专注对话、文件与终端的本地编程助手。开源免费，自带 Key、国内编程套餐与 Biscuit Pass 均可直接接入。
+        </p>
+      </header>
+
+      <section class="section" id="download" aria-label="选择系统下载">
+        <div class="os-tabs">
+          <div class="os-nav" role="group" aria-label="操作系统">
+            <button type="button" class="underline-tab" data-os="linux" aria-pressed="true">Linux</button>
+            <button type="button" class="underline-tab" data-os="mac" aria-pressed="false">macOS</button>
+            <button type="button" class="underline-tab" data-os="win" aria-pressed="false">Windows</button>
+          </div>
+          <span class="os-note mono" id="os-note">x86_64 · 免 sudo · 自动校验 SHA-256</span>
+        </div>
+
+        <div class="dl-panel" data-panel="linux">
+          <div class="dl-actions">
+            <a class="btn-solid btn-link" href="https://github.com/feiyuceng06-prog/Biscuit/releases/latest" target="_blank" rel="noreferrer noopener">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M2.5 13h11"/></svg>
+              下载 AppImage
+            </a>
+            <a class="btn-ghost btn-link" href="https://github.com/feiyuceng06-prog/Biscuit/releases/latest" target="_blank" rel="noreferrer noopener">下载 .deb 安装包</a>
+          </div>
+
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>一行终端安装（同时装好桌面版与 feiyu 终端版）</span>
+              <div class="cmd-tools">
+                <label class="mirror-toggle">
+                  <input type="checkbox" id="mirror-chk" />
+                  <span>国内镜像</span>
+                </label>
+                <button type="button" class="copy-inline" id="copy-cmd">复制命令</button>
+              </div>
+            </div>
+            <pre class="cmd-code mono" id="linux-cmd">curl -fsSL https://raw.githubusercontent.com/feiyuzeng2006/Biscuit/main/get.sh | bash</pre>
+            <p class="cmd-foot">自动解包至 <code>~/.local/share/feiyu-desktop</code>，无需 <code>libfuse2</code> 与 <code>Python</code>，再次运行即升级，不覆盖本地密钥与会话。</p>
+          </div>
+        </div>
+
+        <div class="dl-panel" data-panel="mac" hidden>
+          <div class="dl-actions">
+            <a class="btn-solid btn-link" href="https://github.com/feiyuceng06-prog/Biscuit/releases/latest" target="_blank" rel="noreferrer noopener">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M2.5 13h11"/></svg>
+              查看 macOS .dmg 发布
+            </a>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>或从源码构建（Apple Silicon / Intel）</span>
+              <button type="button" class="copy-inline" data-copy-text="git clone https://github.com/feiyuceng06-prog/Biscuit && cd Biscuit/desktop && npm install && npm run dist:mac">复制命令</button>
+            </div>
+            <pre class="cmd-code mono">git clone https://github.com/feiyuceng06-prog/Biscuit &amp;&amp; cd Biscuit/desktop &amp;&amp; npm install &amp;&amp; npm run dist:mac</pre>
+            <p class="cmd-foot">当前主力验证环境为 Linux x86_64；macOS 安装包同步发布于 GitHub Releases。</p>
+          </div>
+        </div>
+
+        <div class="dl-panel" data-panel="win" hidden>
+          <div class="dl-actions">
+            <a class="btn-solid btn-link" href="https://github.com/feiyuceng06-prog/Biscuit/releases/latest" target="_blank" rel="noreferrer noopener">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M2.5 13h11"/></svg>
+              查看 Windows 安装包
+            </a>
+          </div>
+          <div class="cmd-box">
+            <div class="cmd-head">
+              <span>或从源码构建（Windows x64）</span>
+              <button type="button" class="copy-inline" data-copy-text="git clone https://github.com/feiyuceng06-prog/Biscuit && cd Biscuit/desktop && npm install && npm run dist:win">复制命令</button>
+            </div>
+            <pre class="cmd-code mono">git clone https://github.com/feiyuceng06-prog/Biscuit &amp;&amp; cd Biscuit/desktop &amp;&amp; npm install &amp;&amp; npm run dist:win</pre>
+            <p class="cmd-foot">Windows NSIS 安装包同步发布于 GitHub Releases；也可直接通过 Python 运行终端版 <code>feiyu</code>。</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-label="核心特性">
+        <ul class="point-list">
+          <li>
+            <strong>克制极简</strong>
+            <span>纯黑白与细腻微动效，收起一切与写代码无关的面板与打扰。</span>
+          </li>
+          <li>
+            <strong>交付验收</strong>
+            <span>用封存测试在隔离环境里复验改动，输出可核对的离线报告。</span>
+          </li>
+          <li>
+            <strong>自由选模型</strong>
+            <span>永远免费自带 Key 与国内编程套餐；不想折腾多平台可选 <a class="inline-link" href="pass.html">Biscuit Pass</a>。</span>
+          </li>
+        </ul>
+      </section>
+    </main>
+  </div>
+
+  <button type="button" class="back-to-top" id="back-to-top" aria-label="回到顶部">↑</button>
+  <script src="site.js" defer></script>
+</body>
+</html>

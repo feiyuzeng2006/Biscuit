@@ -63,7 +63,8 @@ export class AgentProcess {
   }
   send(line) {
     if (typeof line !== 'string' || line.length > 2_000_000) throw new Error('无效的请求');
-    const message = JSON.parse(line);
+    let message;
+    try { message = JSON.parse(line); } catch { throw new Error('无效的请求'); }
     if (!message || typeof message.op !== 'string') throw new Error('请求缺少 op');
     if (!this.child?.stdin.writable) throw new Error('Agent 未连接');
     return new Promise((resolve, reject) => this.child.stdin.write(JSON.stringify(message) + '\n', error => error ? reject(error) : resolve()));

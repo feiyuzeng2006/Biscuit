@@ -13,34 +13,39 @@
 <link rel="stylesheet" href="delivery.css">
 </head>
 <body data-side="on">
-<section id="startup" class="startup" data-phase="wait" aria-label="Biscuit 启动" role="dialog" aria-modal="true" tabindex="-1">
-  <div class="startup__brand"><div id="startup-mark" class="startup__mark" aria-hidden="true"></div>
-  </div>
-</section>
 
-<!-- 标题栏空白用于拖动，按钮及菜单保留点击。 -->
+<!-- 40px 极简标题栏 -->
 <header class="bar">
   <div class="bar__left">
-    <img class="bar__mark" src="logo.svg" alt="" width="18" height="18">
-    <span class="bar__title">Biscuit</span>
-    <button id="side-toggle" class="chip" type="button" title="收起 / 展开侧边栏" aria-label="收起 / 展开侧边栏"
-            aria-expanded="true" aria-controls="side"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg></button>
-  </div>
-  <button type="button" class="status-trigger chip" id="bar-status" aria-label="工作台状态" aria-expanded="false" aria-controls="status-details">
-    <span class="dot" aria-hidden="true"></span>
-  </button>
-  <div class="workspace-menu">
-  <button class="desk" id="desk" type="button" title="切换工作台" aria-label="切换工作台" aria-expanded="false" aria-controls="desks">
-    <svg class="icon desk__icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/></svg>
-    <span class="desk__path" id="desk-path">—</span>
-    <svg class="icon desk__chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
-  </button>
-  <ul class="desks" id="desks" hidden></ul>
+    <button id="side-toggle" class="chip" type="button" title="收起 / 展开侧边栏 · Ctrl B" aria-label="收起 / 展开侧边栏"
+            aria-expanded="true" aria-controls="side">
+      <svg class="icon icon--fill" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3zm3 2H6a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h3zm2 0v14h7a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1z"/></svg>
+    </button>
+    <button type="button" class="status-trigger chip" id="bar-status" aria-label="工作台状态" aria-expanded="false" aria-controls="status-details">
+      <span class="dot" aria-hidden="true"></span>
+    </button>
+    <div class="workspace-menu">
+      <button class="desk" id="desk" type="button" title="切换工作区" aria-label="切换工作区" aria-expanded="false" aria-controls="desks">
+        <span class="desk__path" id="desk-path">—</span>
+        <svg class="icon desk__chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 6.5 8 10l3.5-3.5"/></svg>
+      </button>
+      <ul class="desks" id="desks" hidden></ul>
+    </div>
   </div>
   <div class="bar__drag"></div>
   <div class="bar__right">
-    <button id="act-term" class="chip" type="button" title="终端面板　Ctrl `" aria-label="终端面板"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5 6 7.5 3 10.5"/><path d="M7.5 11h5.5"/></svg></button>
-    <button id="act-files" class="chip" type="button" title="文件与预览  Ctrl Shift E" aria-label="文件与预览" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg></button>
+    <div class="bar__tools" data-fluid="x">
+      <button id="act-term" class="chip" type="button" title="终端 · Ctrl `" aria-label="终端面板" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5 6 7.5 3 10.5"/><path d="M7.5 11h5.5"/></svg>
+      </button>
+      <button id="act-files" class="chip" type="button" title="文件与预览 · Ctrl Shift E" aria-label="文件与预览" aria-pressed="false">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+      </button>
+      <button id="theme-toggle" class="chip theme-toggle" type="button" title="切换浅色 / 深色主题" aria-label="切换浅色 / 深色主题">
+        <svg class="icon icon--fill theme-sun" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zm0 2a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/><rect x="11" y="1" width="2" height="4" rx="1"/><rect x="11" y="19" width="2" height="4" rx="1"/><rect x="1" y="11" width="4" height="2" rx="1"/><rect x="19" y="11" width="4" height="2" rx="1"/><rect x="11" y="1" width="2" height="4" rx="1" transform="rotate(45 12 12)"/><rect x="11" y="19" width="2" height="4" rx="1" transform="rotate(45 12 12)"/><rect x="1" y="11" width="4" height="2" rx="1" transform="rotate(45 12 12)"/><rect x="19" y="11" width="4" height="2" rx="1" transform="rotate(45 12 12)"/></svg>
+        <svg class="icon icon--fill theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 3a1 1 0 0 1 .92 1.39 7 7 0 0 0 9.19 9.19 1 1 0 0 1 1.3 1.3A9 9 0 1 1 9.11 3.08 1 1 0 0 1 9.5 3zm-1.59 3.05a7 7 0 1 0 10.04 10.04A9 9 0 0 1 7.91 6.05z"/></svg>
+      </button>
+    </div>
     <span class="bar__sep"></span>
     <button id="win-min" class="win win--min" type="button" aria-label="最小化"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
     <button id="win-max" class="win win--max" type="button" aria-label="最大化"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg></button>
@@ -51,105 +56,77 @@
 <div class="scrim" id="scrim" hidden></div>
 
 <aside class="side" id="side">
-
-  <nav class="side__nav">
-    <button class="nav" id="new-talk" type="button">
+  <nav class="side__nav" data-fluid="y">
+    <button class="nav" id="new-talk" type="button" title="新建会话 · Ctrl N">
       <span class="nav__icon"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></span><span class="nav__text">新建会话</span>
       <span class="nav__key" aria-hidden="true">Ctrl N</span>
     </button>
-    <button class="nav" id="find-code" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+p Meta+p">
+    <button class="nav" id="find-code" type="button" title="查找代码 · Ctrl P" aria-haspopup="dialog" aria-keyshortcuts="Control+p Meta+p">
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.6"/><path d="m10.3 10.3 3.5 3.5"/></svg>
       <span class="nav__text">查找代码</span><span class="nav__key" aria-hidden="true">Ctrl P</span>
     </button>
-    <button class="nav" id="open-delivery" type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+Y Meta+Shift+Y">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="3"/><path d="m5 8 2 2 4-4"/></svg>
+    <button class="nav" id="open-delivery" type="button" title="交付验收 · Ctrl Shift Y" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+Y Meta+Shift+Y">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5"/><path d="m5 8 2 2 4-4"/></svg>
       <span class="nav__text">交付验收</span><span class="nav__key" aria-hidden="true">Ctrl ⇧ Y</span>
     </button>
   </nav>
 
-  <!-- 会话和机器人平级 —— 机器人是"开一段什么样的对话"，跟设置不是一回事 -->
-  <div class="side__tabs" id="side-tabs" role="group" aria-label="侧栏视图">
-    <button class="side__tab" data-side="talks" aria-pressed="true" type="button">会话</button>
-    <button class="side__tab" data-side="bots" aria-pressed="false" type="button">机器人</button>
+  <div class="side__head">
+    <span class="side__label">会话</span>
     <button class="chip" id="toggle-find" type="button" aria-label="搜索会话" aria-expanded="false" aria-controls="side-find-wrap">
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
     </button>
   </div>
 
   <div class="side__find" id="side-find-wrap" hidden>
-    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
-    <input aria-label="搜索会话" id="find" type="search" placeholder="搜索会话…" spellcheck="false" autocomplete="off">
+    <input aria-label="搜索会话" id="find" type="search" placeholder="筛选会话…" spellcheck="false" autocomplete="off">
   </div>
 
   <div class="side__scroll" id="side-talks">
     <div class="group" id="group-pinned" hidden>
       <div class="group__head">已置顶</div>
-      <ul class="talks" id="pinned"></ul>
+      <ul class="talks" id="pinned" data-fluid="y" data-fluid-items=".talk"></ul>
     </div>
     <div class="group">
-      <ul class="talks" id="talks"></ul>
+      <ul class="talks" id="talks" data-fluid="y" data-fluid-items=".talk"></ul>
     </div>
   </div>
 
-  <div class="side__scroll" id="side-bots" hidden>
-    <ul class="talks" id="bots"></ul>
-  </div>
   <div class="side__bottom">
     <div id="update-slot"></div>
-    <button class="nav" id="connections" type="button" aria-haspopup="dialog">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1 6.5 3.5L8 8 1.5 4.5 8 1ZM1.5 8 8 11.5 14.5 8M1.5 11.5 8 15l6.5-3.5"/></svg>
-      <span class="nav__text">模型与订阅</span><span id="client-count" hidden></span>
-    </button>
     <div class="side__status">
       <button type="button" class="status-trigger nav" id="side-status" aria-expanded="false" aria-controls="status-details">
         <span class="dot" id="dot" data-state="off" aria-hidden="true"></span><span class="status-summary">连接中</span>
       </button>
-      <button class="chip" id="nav-shelf" type="button" aria-pressed="false" aria-label="设置" title="设置 · Ctrl K">
-        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5h6.5M12.5 5h1M2.5 11h1M7 11h6.5"/><circle cx="10.75" cy="5" r="1.75"/><circle cx="5.25" cy="11" r="1.75"/></svg>
+      <button class="chip" id="nav-shelf" type="button" aria-pressed="false" aria-label="设置 Ctrl K" title="设置 · Ctrl K">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5h6.5M12.5 5h1M2.5 11h1M7 11h6.5"/><circle cx="10.75" cy="5" r="1.75"/><circle cx="5.25" cy="11" r="1.75"/></svg><kbd aria-hidden="true">Ctrl K</kbd>
       </button>
     </div>
   </div>
+  <div class="pane-resizer pane-resizer--side" id="side-resizer" aria-hidden="true"></div>
 </aside>
 
-<!-- 技能与工具。跟 .sheet 占同一格，开着的时候把对话那一屏整个换掉 ——
-     它是配置不是对话，浮在上面或者挤在旁边都会让人分不清自己在哪儿。 -->
-<section class="shelf" id="shelf" hidden>
+<section class="shelf" id="shelf" aria-label="设置" hidden>
   <div class="shelf__head">
-    <div class="tabs" id="shelf-tabs">
-      <button class="tab" data-tab="general" aria-selected="true">通用</button>
-      <button class="tab" data-tab="skills" aria-selected="false">技能<b id="n-skills"></b></button>
-      <button class="tab" data-tab="tools" aria-selected="false">工具集<b id="n-tools"></b></button>
-      <button class="tab" data-tab="mcp" aria-selected="false">MCP<b id="n-mcp"></b></button>
-      <button class="tab" data-tab="profiles" aria-selected="false">档案<b id="n-profiles"></b></button>
+    <div class="tabs" id="shelf-tabs" data-fluid="x" role="tablist" aria-label="设置类别">
+      <button class="tab" id="settings-models" data-tab="models" role="tab" aria-controls="settings-panel" tabindex="0" aria-selected="true">模型与订阅</button>
+      <button class="tab" id="settings-general" data-tab="general" role="tab" aria-controls="settings-panel" tabindex="-1" aria-selected="false">通用</button>
+      <button class="tab" id="settings-skills" data-tab="skills" role="tab" aria-controls="settings-panel" tabindex="-1" aria-selected="false">技能<b id="n-skills"></b></button>
+      <button class="tab" id="settings-tools" data-tab="tools" role="tab" aria-controls="settings-panel" tabindex="-1" aria-selected="false">工具集<b id="n-tools"></b></button>
+      <button class="tab" id="settings-mcp" data-tab="mcp" role="tab" aria-controls="settings-panel" tabindex="-1" aria-selected="false">MCP<b id="n-mcp"></b></button>
     </div>
-    <input id="shelf-find" type="search" placeholder="筛一下…"
-           spellcheck="false" autocomplete="off">
+    <input id="shelf-find" hidden type="search" aria-label="筛选设置" placeholder="筛选…" spellcheck="false" autocomplete="off">
+    <button id="shelf-close" class="chip" type="button" title="回到对话 · Esc" aria-label="回到对话">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+    </button>
   </div>
-  <div class="shelf__body">
-    <ul class="shelf__list" id="shelf-list"></ul>
+  <div class="shelf__body" id="settings-panel" role="tabpanel" aria-labelledby="settings-models">
+    <ul class="shelf__list" id="shelf-list" data-fluid="y" data-fluid-items=".shelf__row"></ul>
     <div class="shelf__pane" id="shelf-pane"></div>
   </div>
   <div class="shelf__foot">
     <span id="shelf-where" class="mono"></span>
     <span class="shelf__hint" id="shelf-hint"></span>
-  </div>
-</section>
-
-<!-- 机器人编辑器。**不放在设置里**（用户明确要求）——它跟"会话"平级，
-     从侧栏那个列表进来。布局复用设置面板那套两栏，样式是同一批 class。 -->
-<section class="shelf" id="botshop" hidden>
-  <div class="shelf__head">
-    <div class="tabs"><button class="tab" aria-selected="true" type="button">机器人</button></div>
-    <input id="bot-find" type="search" placeholder="筛一下…" spellcheck="false" autocomplete="off">
-    <button id="bot-close" class="chip" type="button" title="回到对话" aria-label="回到对话"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-  </div>
-  <div class="shelf__body">
-    <ul class="shelf__list" id="bot-list"></ul>
-    <div class="shelf__pane" id="bot-pane"></div>
-  </div>
-  <div class="shelf__foot">
-    <span class="mono">一个机器人就是 ~/.config/feiyu/bots/ 下的一个 .md</span>
-    <span class="shelf__hint">点侧栏里的机器人 = 开一段新对话，连模型和权限模式一起带上</span>
   </div>
 </section>
 
@@ -161,8 +138,7 @@
 <section class="term" id="term" hidden>
   <div class="term__bar">
     <span class="term__label">终端</span>
-    <span class="term__hint">你的独立 Shell，与 Agent 分开运行</span>
-    <button id="term-close" class="chip" type="button" title="收起" aria-label="收起终端"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    <button id="term-close" class="chip" type="button" title="收起 · Esc" aria-label="收起终端"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
   </div>
   <div class="term__body" id="term-body"></div>
 </section>
@@ -171,29 +147,20 @@
   <div id="activity-slot"></div>
   <div class="palette" id="palette" role="listbox" aria-label="补全建议" hidden></div>
   <div class="models" id="models" hidden></div>
-  <div class="palette attachment-menu" id="suggestions" aria-label="附件和建议" hidden>
-    <button type="button" id="upload-files">上传文件</button>
-    <div id="suggestion-items"></div>
-    <p id="composer-help">@ 引用文件 · / 查看命令 · Alt+A 添加附件</p>
-  </div>
   <div class="composer__box">
     <ul class="clips" id="clips" hidden></ul>
-    <button class="chip chip--attach" id="attach" type="button" title="添加附件或插入建议 · Alt+A"
-            aria-label="添加附件或插入建议" aria-expanded="false" aria-controls="suggestions">
+    <button class="chip chip--attach" id="attach" type="button" title="添加附件 · Alt A" aria-label="添加附件">
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
     </button>
     <input id="file" type="file" multiple hidden>
-    <textarea id="input" rows="1" aria-label="消息" aria-describedby="composer-help"
-              spellcheck="false" autocomplete="off" placeholder="描述任务，输入 @ 引用文件或 / 查看命令"></textarea>
-    <button id="mode" type="button" title="切换权限模式 · Shift Tab">
-      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 2.7 3.6V8q.3 3.5 5.3 6.6 5-3.1 5.3-6.6V3.6zM5.7 7.8 7.4 9.5 10.6 6"/></svg>
-      <span>默认</span>
-    </button>
+    <textarea id="input" rows="1" aria-label="消息"
+              spellcheck="false" autocomplete="off" placeholder="输入任务，@ 引用文件，/ 查看命令"></textarea>
+    <button id="mode" type="button" title="切换权限模式 · Shift Tab"><span>默认</span></button>
     <button id="model" class="pick" type="button" title="切换模型"
             aria-haspopup="listbox" aria-expanded="false" aria-controls="models">—</button>
     <div id="thinking-control"></div>
-    <button id="send" class="go" type="button" title="发送" aria-label="发送"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 7.5 8 3l4.5 4.5"/></svg></button>
-    <button id="stop" class="go go--stop" type="button" title="中断" aria-label="中断" hidden><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg></button>
+    <button id="send" class="go" type="button" title="发送 · Enter" aria-label="发送"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13V3.5M3.5 7.5 8 3l4.5 4.5"/></svg></button>
+    <button id="stop" class="go go--stop" type="button" title="中断 · Esc" aria-label="中断" hidden><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1" fill="currentColor"/></svg></button>
   </div>
   <div id="plan-hint" hidden><span></span><button type="button">管理用量</button></div>
   <span id="composer-note" role="status" hidden></span>
@@ -216,8 +183,6 @@
   <button id="status-updates" type="button" hidden>查看更新详情</button>
 </section>
 
-<!-- 空对话里那只狗：跟 logo.svg 同一条路径（tests/logo.test.mjs 盯着两边一致）。
-     内联是因为启动时要沿着它的轮廓描一遍，<img> 和 CSS mask 里的路径碰不到 -->
 <div id="talk-actions" popover></div>
 <dialog id="confirm-delete" aria-labelledby="confirm-delete-title">
   <h2 id="confirm-delete-title">确认删除</h2>
@@ -227,62 +192,27 @@
     <button class="btn btn--danger" value="delete">删除</button>
   </form>
 </dialog>
-<template id="dog"><svg class="hello__mark" viewBox="0 0 7200.000000 7200.000000" aria-hidden="true"><g transform="translate(0.000000,7200.000000) scale(2.647059,-2.647059)"><path pathLength="1" d="M1195 2458 c-186 -22 -393 -109 -503 -211 -37 -35 -79 -70 -93 -79
--44 -28 -63 -81 -56 -162 9 -99 10 -98 -183 -161 -246 -80 -297 -138 -235
--265 7 -14 15 -68 18 -120 11 -178 63 -318 136 -367 44 -30 72 -32 46 -3 -10
-11 -14 20 -8 20 5 0 18 -9 29 -21 57 -64 184 -99 377 -105 162 -5 181 -10 233
--66 121 -127 139 -384 43 -597 -36 -78 -36 -78 42 -46 217 88 461 269 604 449
-l65 80 -34 30 c-121 112 -128 323 -21 686 70 234 86 309 94 440 l7 105 13 -45
-c22 -75 9 -215 -33 -350 -154 -491 -156 -705 -9 -817 150 -114 389 24 748 433
-137 156 178 305 117 421 -50 96 -597 626 -692 672 -152 73 -467 108 -705 79z
-m1260 -700 c124 -143 82 -336 -105 -487 l-37 -30 43 66 c99 150 126 317 71
-436 -31 68 -22 73 28 15z"/></g></svg></template>
 
 <script src="vendor/xterm.js"></script>
 <script src="vendor/addon-fit.js"></script>
 <template id="thinking-template">
 <link rel="stylesheet" href="thinking.css">
-<button type="button" class="trigger" aria-expanded="false" disabled aria-controls="effort" aria-label="查看思考强度">
-  <svg viewBox="0 0 32 22" class="smallmeteor" aria-hidden="true"><defs><radialGradient id="mini" cx="30%" cy="18%" r="80%"><stop stop-color="#fff"/><stop offset=".45" stop-color="#a0aec1"/><stop offset=".7" stop-color="#4b5463"/><stop offset="1" stop-color="#252c39"/></radialGradient></defs><path d="M1 2L23 8M2 8L17 12M10 1L26 6" stroke="currentColor" opacity=".7" stroke-linecap="round" fill="none"/><path d="M16 9L21 6L26 7L30 12L28 17L23 20L18 19L15 15Z" fill="url(#mini)" stroke="currentColor"/><path d="M17 12L21 8L26 10L23 15L18 16Z" fill="#ffffff54"/><path d="M23 15L26 10L29 12L27 16Z" fill="#24293680"/></svg>
-  <span class="long-label">思考强度</span><b>—</b>
-  <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5"/></svg>
+<button type="button" class="trigger" aria-expanded="false" disabled aria-controls="effort" aria-label="思考强度" title="思考强度">
+  <b>—</b>
 </button>
 <section hidden class="pop" id="effort" aria-label="思考强度">
-  <div class="intro"><div class="title"><strong>思考强度</strong><span id="name"></span></div>
-    <p id="desc"></p><p class="locked" id="locked-effort" hidden><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.5 7V4.5a2.5 2.5 0 0 1 5 0V7M8 10v1"/></svg>本轮结束后可调整</p>
-    <button class="restore" hidden type="button">恢复模型设置</button>
+  <div class="head">
+    <strong>思考强度</strong>
+    <span id="name"></span>
+    <button class="restore" hidden type="button">默认</button>
   </div>
-  <div class="controls">
-    <div class="rail">
-      <span class="track" aria-hidden="true"></span>
-      <div class="ticks" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <svg viewBox="0 0 150 54" class="rock" aria-hidden="true">
-<defs>
- <linearGradient id="trail"><stop stop-color="var(--ice)" stop-opacity="0"/><stop offset=".7" stop-color="var(--ice)" stop-opacity=".65"/><stop offset="1" stop-color="var(--ice)"/></linearGradient>
- <radialGradient id="spec" cx=".28" cy=".12" r=".9"><stop stop-color="#fff"/><stop offset=".3" stop-color="#adb7c3"/><stop offset=".56" stop-color="#79828e"/><stop offset=".83" stop-color="#353d49"/><stop offset="1" stop-color="#10161e"/></radialGradient>
- <linearGradient id="rim" x2=".68" y2="1"><stop stop-color="#fff"/><stop offset=".52" stop-color="#d1ddea"/><stop offset="1" stop-color="#647487"/></linearGradient>
- <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".65" numOctaves="3" seed="7" result="rockNoise"/><feColorMatrix in="rockNoise" type="saturate" values="0"/><feComposite in2="SourceGraphic" operator="in"/></filter>
- <path id="m" d="M107.5 23L111 16L118 10L128 8.5L137 12L144 22L145 30L141 37L135 43L124 46L114 42L109 35Z"/>
-</defs>
-<g id="wake" fill="url(#trail)">
- <path opacity=".13" d="M0 27L121 12L124 43Z"/><path d="M4 26.8L122 24L122 30Z" opacity=".58"/>
- <path d="M22 19L116 16L116 18Z M48 11L124 12L124 13Z M2 34L117 36L117 38Z M61 43L123 41L123 43Z M8 23L120 21L120 22Z"/>
- <path d="M25 30L119 31M79 14H96 M43 38H73 M96 39H121 M59 24H84 M16 21H34" fill="none" stroke="var(--ice)" stroke-width=".65" opacity=".68"/>
-</g>
-<g class="stone"><use href="#m" fill="url(#spec)" stroke="url(#rim)" stroke-width="1.25"/>
-<path d="M108 23L119 18L116 29L109 34Z M119 18L128 9L133 18L129 22Z M116 29L129 22L126 36L120 38Z M135 26L144 22L141 37L135 42Z" fill="#121a29" opacity=".52"/>
-<path d="M111 16L118 10L128 9L119 18Z M119 18L129 22L116 29Z M129 22L137 12L135 26Z M126 36L135 26L135 36Z M114 41L120 38L124 45Z" fill="#f6fbff" opacity=".53"/>
-<path d="M111 16L119 18L117 23L113 24Z M133 18L137 12L141 19L135 26Z M116 29L120 38L113 35Z M126 36L135 36L131 41Z" fill="#152033" opacity=".42"/>
-<use href="#m" filter="url(#grain)" opacity=".44"/>
-<path d="M108 24L111 16L118 10L128 9L137 12 M119 18L129 22L135 17 M114 31L116 29L121 27" stroke="#fff" stroke-width=".9" fill="none"/>
-</g></svg>
-      <input class="slider" type="range" min="0" max="3" step="0.001" value="0" aria-label="思考强度" aria-describedby="desc">
-    </div>
-    <div class="levels"></div>
-  </div>
+  <div class="levels" role="group" aria-label="思考强度档位"></div>
+  <p id="desc"></p>
+  <p class="locked" id="locked-effort" hidden>本轮结束后可调整</p>
 </section>
 </template>
 <script src="thinking.js"></script>
+<script src="fluid.js"></script>
 <div id="workbench"></div>
 <script src="app.js"></script>
 </body>

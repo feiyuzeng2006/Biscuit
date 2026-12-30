@@ -3,9 +3,9 @@
 .delivery-dialog.studio-dialog {
   width:min(1060px, calc(100vw - 54px)); max-height:calc(100dvh - 38px);
   overflow:hidden; background:var(--bg); container-type:inline-size;
-  --dv-gutter:clamp(24px, 4.5vw, 52px); --dv-amber:#92510D;
+  --dv-gutter:clamp(20px, 4vw, 44px); --dv-amber:#986029;
 }
-:root[data-theme="dark"] .delivery-dialog { --dv-amber:#F5BE79; }
+:root[data-theme="dark"] .delivery-dialog { --dv-amber:#e4ae76; }
 .dv-root {
   position:relative; display:flex; flex-direction:column; height:min(770px,calc(100dvh - 40px));
   font:14px/1.55 var(--font-sans); font-variant-numeric:tabular-nums;
@@ -67,7 +67,7 @@
 
 /* The example is deliberately labelled and isolated from the real ledger. */
 .dv-home { display:flex; flex-direction:column; gap:20px; }
-.dv-license { background:var(--sidebar); padding:14px 18px; border-radius:10px; }
+.dv-license { background:var(--raised); border:1px solid var(--line); padding:12px 16px; border-radius:8px; }
 .dv-license strong { overflow-wrap:anywhere; }
 .dv-license .dv-heading>div { min-width:0; }
 .dv-license .dv-heading>.dv-flex,.dv-license label { flex-shrink:0; }
@@ -80,8 +80,8 @@
 .dv-welcome p { max-width:24em; line-height:1.85; color:var(--muted); }
 .dv-welcome .dv-flex { margin-top:26px; }
 .dv-welcome button.primary { min-height:41px; padding-inline:19px; font-size:14px; }
-.dv-sample { padding:23px 26px; background:color-mix(in srgb, var(--sidebar) 70%, var(--bg));
-  border:1px solid var(--line); border-radius:14px; transform:translateY(7px); }
+.dv-sample { padding:20px 22px; background:var(--raised);
+  border:1px solid var(--line); border-radius:8px; transform:none; }
 .dv-sample strong { font-size:17px; }
 .dv-sample p { font-size:13px; margin:3px 0 10px; }
 .dv-sample > svg { width:100%; display:block; margin:12px auto 15px; }
@@ -127,17 +127,17 @@
 .dv-form .dv-split { gap:10px; }
 .dv-form .dv-split label { min-width:0; }
 .dv-form > small { margin-top:-10px; }
-.dv-root .dv-choices { display:flex; padding:3px; border-radius:10px; background:var(--sidebar); }
-.dv-root .dv-choices button { flex:1; font-size:13px; min-height:34px; color:var(--muted); }
-.dv-root .dv-choices button[aria-pressed="true"] { color:var(--blue); box-shadow:0 1px 4px #15243e18; background:var(--bg); font-weight:580; }
-.dv-root .dv-explain { padding:18px; font-size:13px; background:var(--sidebar); }
+.dv-root .dv-choices { display:flex; padding:3px; gap:3px; border:1px solid var(--line); border-radius:8px; background:var(--bg); }
+.dv-root .dv-choices button { flex:1; font-size:13px; min-height:30px; color:var(--muted); border:1px solid transparent; }
+.dv-root .dv-choices button[aria-pressed="true"] { color:var(--text); box-shadow:none; background:var(--selected); border-color:var(--blue); font-weight:600; }
+.dv-root .dv-explain { padding:14px; font-size:13px; background:var(--raised); border:1px solid var(--line); border-radius:8px; }
 .dv-root .dv-choices button:focus-visible { outline-offset:-2px; }
 
 /* Approval, version pair and evidence. */
 .dv-confirm > *+*,.dv-evidence > *+* { margin-top:20px; }
 .dv-confirm .dv-heading+p { margin-top:6px; font-size:15px; }
 .dv-root .dv-versions { display:flex; gap:13px; align-items:center; min-width:0; font-size:13px;
-  padding:15px 18px; background:var(--sidebar); border-radius:9px; }
+  padding:12px 16px; background:var(--raised); border:1px solid var(--line); border-radius:8px; }
 .dv-versions > div { display:flex; gap:8px; align-items:center; color:var(--muted); }
 .dv-versions code { color:var(--text); font-weight:540; }
 .dv-versions .dv-transition { color:var(--blue); gap:0; }
@@ -178,7 +178,7 @@
 .dv-root .dv-change-empty { display:flex; align-items:center; justify-content:center; padding:16px 0; gap:12px; }
 .dv-root .dv-local { margin-top:10px; }
 .dv-local > summary small { margin-left:auto; text-align:right; }
-.dv-local > div { padding:14px 16px; border-radius:9px; background:var(--sidebar); display:grid; gap:8px; }
+.dv-local > div { padding:14px 16px; border:1px solid var(--line); border-radius:8px; background:var(--raised); display:grid; gap:8px; }
 .dv-root .dv-local p { font-size:13px; }
 .dv-root label.dv-extended { display:flex; align-items:center; gap:8px; margin-top:4px; }
 .dv-root label.dv-extended input[type="checkbox"] { width:16px; height:16px; margin:0; accent-color:var(--blue); }
@@ -216,7 +216,7 @@
 .dv-observed code { font-size:15px; white-space:pre-wrap; font-weight:570; line-height:1.45; }
 .dv-observed b { font-size:13px; font-weight:560; }
 .dv-observed .dv-status { font-size:12px; }
-.dv-result-detail { background:var(--sidebar); padding:14px 20px; margin-bottom:12px; border-radius:8px; font-size:13px; }
+.dv-result-detail { background:var(--raised); border:1px solid var(--line); padding:14px 18px; margin-bottom:12px; border-radius:8px; font-size:13px; }
 .dv-result-detail p { font-size:13px; }
 .dv-trials { grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; font-size:12px; padding-top:12px; }
 .dv-trials>div { min-width:0; }

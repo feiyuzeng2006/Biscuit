@@ -145,6 +145,12 @@ function Workbench() {
       if (e.defaultPrevented || e.isComposing || e.repeat || document.querySelector('dialog[open]')) return;
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); requestToggle(); }
     };
+    try {
+      const savedWidth = Number(localStorage.getItem('feiyu.files.width'));
+      if (savedWidth >= 260 && savedWidth <= 760) {
+        document.documentElement.style.setProperty('--file-width', savedWidth + 'px');
+      }
+    } catch { /* Optional layout preference. */ }
     filesToggle.addEventListener('click', requestToggle);
     document.addEventListener('feiyu:files', toggle);
     document.addEventListener('biscuit:preview', jump);
@@ -259,6 +265,30 @@ function Workbench() {
     tabsList.current.querySelectorAll('[role="tab"]')[next]?.focus();
   }
 
+  function resizeFiles(event) {
+    if (event.button !== 0 || matchMedia('(max-width: 759px)').matches) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.dataset.dragging = '1';
+    document.body.style.cursor = 'col-resize';
+    const move = e => {
+      const width = Math.round(Math.max(260, Math.min(window.innerWidth - 360, window.innerWidth - e.clientX)));
+      document.documentElement.style.setProperty('--file-width', width + 'px');
+    };
+    const up = () => {
+      delete handle.dataset.dragging;
+      document.body.style.cursor = '';
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      const current = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--file-width'), 10);
+      if (current >= 260) try { localStorage.setItem('feiyu.files.width', String(current)); } catch {}
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
   return <>
     {createPortal(<UpdateNotice />, document.getElementById('update-slot'))}
     {status.state === 'error' && <div className="backend-error" role="alert">
@@ -316,6 +346,7 @@ function Workbench() {
           <AtSign size={13}/>{lines ? '引用 ' + (lines[0] === lines[1] ? lines[0] : lines.join('–')) + ' 行' : '引用文件'}
         </button>}</footer>}
     </section>
+    {open && <div className="pane-resizer pane-resizer--files" onPointerDown={resizeFiles} aria-hidden="true" />}
   </>;
 }
 

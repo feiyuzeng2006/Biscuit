@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" content="#FFFFFF" />
+  <title>Biscuit Pass · 一张卡用多家编程模型</title>
+  <meta name="description" content="一张订阅卡接入 DeepSeek、Kimi、智谱 GLM、通义 Qwen、MiniMax 和 xAI Grok。国内模型走官方 API，Grok 经 OpenRouter 接入，共用美元额度。" />
+  <link rel="icon" type="image/svg+xml" href="logo.svg" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https: http://localhost:* http://127.0.0.1:* http://[::1]:*; object-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="referrer" content="no-referrer" />
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="site.css" />
+</head>
+<body data-page="pass">
+  <div class="reading-progress" aria-hidden="true"></div>
+  <a class="skip-link" href="#content">跳到正文</a>
+
+  <div class="site-shell blog-site">
+    <header class="site-bar">
+      <a class="brand" href="./" aria-label="Biscuit">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Biscuit</span>
+      </a>
+      <nav class="site-tools" data-fluid="x" data-fluid-items=".site-tool" aria-label="页面导航">
+        <a class="site-tool site-tool--text" href="./">下载</a>
+        <a class="site-tool site-tool--text is-current" href="pass.html" aria-current="page">Biscuit Pass</a>
+        <a class="site-tool site-tool--text" href="#quota">查额度</a>
+        <a class="site-tool site-tool--text" href="#faq">说明</a>
+        <button type="button" id="theme-toggle" class="site-tool theme-toggle" aria-label="切换深浅色主题" title="切换深浅色主题" aria-pressed="false">
+          <svg class="theme-moon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M13.85 9.1A5.95 5.95 0 0 1 6.9 2.15a5.94 5.94 0 1 0 6.95 6.95Z"/>
+          </svg>
+          <svg class="theme-sun" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="2.65"/>
+            <path d="M8 1.35v1.35m0 10.6v1.35M1.35 8H2.7m10.6 0h1.35M3.3 3.3l.95.95m7.5 7.5.95.95m0-9.4-.95.95m-7.5 7.5-.95.95"/>
+          </svg>
+        </button>
+      </nav>
+    </header>
+
+    <main id="content">
+      <header class="hero hero--pass" id="top">
+        <h1 class="hero-title">一张订阅卡，用国内主流编程模型与 xAI Grok。</h1>
+        <p class="hero-lead">
+          DeepSeek、Kimi、智谱 GLM、通义 Qwen 和 MiniMax 走各家官方 API，xAI Grok 经 OpenRouter 接入。省去逐家注册、实名、充值和切换 Key 的麻烦，共用一份透明美元额度。
+        </p>
+
+        <!-- 3D 实体质感订阅卡：Starter 白 / Pro 深海蓝 / Max 黑金，点击翻面纯狗头 -->
+        <div class="pass-showcase is-entering" id="pass-frame">
+          <div class="pass-showcase-bar">
+            <div class="pass-tier-nav" role="group" aria-label="预览卡片档位">
+              <button type="button" class="underline-tab" data-card-tier="starter" aria-pressed="false">Starter</button>
+              <button type="button" class="underline-tab" data-card-tier="pro" aria-pressed="true">Pro</button>
+              <button type="button" class="underline-tab" data-card-tier="max" aria-pressed="false">Max</button>
+            </div>
+          </div>
+
+          <div class="card-stage" id="card-stage" data-tier="pro" data-flipped="false" role="button" tabindex="0" aria-label="Biscuit Pass 订阅卡，点击翻转正反面">
+            <div class="card-enter">
+              <div class="card-tilt" id="card-tilt">
+                <div class="card-flipper">
+                  <article class="card-face card-front">
+                    <span class="card-sweep" aria-hidden="true"></span>
+                    <svg class="pass-watermark" viewBox="0 0 7200 7200" fill="currentColor" aria-hidden="true">
+                      <g transform="translate(0,7200) scale(2.647059,-2.647059)">
+                        <path d="M1195 2458 c-186 -22 -393 -109 -503 -211 -37 -35 -79 -70 -93 -79 -44 -28 -63 -81 -56 -162 9 -99 10 -98 -183 -161 -246 -80 -297 -138 -235 -265 7 -14 15 -68 18 -120 11 -178 63 -318 136 -367 44 -30 72 -32 46 -3 -10 11 -14 20 -8 20 5 0 18 -9 29 -21 57 -64 184 -99 377 -105 162 -5 181 -10 233 -66 121 -127 139 -384 43 -597 -36 -78 -36 -78 42 -46 217 88 461 269 604 449 l65 80 -34 30 c-121 112 -128 323 -21 686 70 234 86 309 94 440 l7 105 13 -45 c22 -75 9 -215 -33 -350 -154 -491 -156 -705 -9 -817 150 -114 389 24 748 433 137 156 178 305 117 421 -50 96 -597 626 -692 672 -152 73 -467 108 -705 79z m1260 -700 c124 -143 82 -336 -105 -487 l-37 -30 43 66 c99 150 126 317 71 436 -31 68 -22 73 28 15z"/>
+                      </g>
+                    </svg>
+
+                    <div class="pass-top">
+                      <div class="pass-brand">
+                        <svg viewBox="0 0 7200 7200" fill="currentColor" aria-hidden="true">
+                          <g transform="translate(0,7200) scale(2.647059,-2.647059)">
+                            <path d="M1195 2458 c-186 -22 -393 -109 -503 -211 -37 -35 -79 -70 -93 -79 -44 -28 -63 -81 -56 -162 9 -99 10 -98 -183 -161 -246 -80 -297 -138 -235 -265 7 -14 15 -68 18 -120 11 -178 63 -318 136 -367 44 -30 72 -32 46 -3 -10 11 -14 20 -8 20 5 0 18 -9 29 -21 57 -64 184 -99 377 -105 162 -5 181 -10 233 -66 121 -127 139 -384 43 -597 -36 -78 -36 -78 42 -46 217 88 461 269 604 449 l65 80 -34 30 c-121 112 -128 323 -21 686 70 234 86 309 94 440 l7 105 13 -45 c22 -75 9 -215 -33 -350 -154 -491 -156 -705 -9 -817 150 -114 389 24 748 433 137 156 178 305 117 421 -50 96 -597 626 -692 672 -152 73 -467 108 -705 79z m1260 -700 c124 -143 82 -336 -105 -487 l-37 -30 43 66 c99 150 126 317 71 436 -31 68 -22 73 28 15z"/>
+                          </g>
+                        </svg>
+                        <span>Biscuit Pass</span>
+                      </div>
+                      <span class="pass-tier mono" id="p-tier">Pro</span>
+                    </div>
+
+                    <div class="pass-mid">
+                      <span class="pass-quota" id="p-quota">$5.30</span>
+                      <span class="pass-sub mono" id="p-sub">¥49 · 30d</span>
+                    </div>
+
+                    <div class="pass-bot">
+                      <span class="pass-models mono">DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok</span>
+                    </div>
+                  </article>
+
+                  <div class="card-face card-back" aria-label="Biscuit Pass 背面">
+                    <svg class="back-logo" viewBox="0 0 7200 7200" fill="currentColor" aria-hidden="true">
+                      <g transform="translate(0,7200) scale(2.647059,-2.647059)">
+                        <path d="M1195 2458 c-186 -22 -393 -109 -503 -211 -37 -35 -79 -70 -93 -79 -44 -28 -63 -81 -56 -162 9 -99 10 -98 -183 -161 -246 -80 -297 -138 -235 -265 7 -14 15 -68 18 -120 11 -178 63 -318 136 -367 44 -30 72 -32 46 -3 -10 11 -14 20 -8 20 5 0 18 -9 29 -21 57 -64 184 -99 377 -105 162 -5 181 -10 233 -66 121 -127 139 -384 43 -597 -36 -78 -36 -78 42 -46 217 88 461 269 604 449 l65 80 -34 30 c-121 112 -128 323 -21 686 70 234 86 309 94 440 l7 105 13 -45 c22 -75 9 -215 -33 -350 -154 -491 -156 -705 -9 -817 150 -114 389 24 748 433 137 156 178 305 117 421 -50 96 -597 626 -692 672 -152 73 -467 108 -705 79z m1260 -700 c124 -143 82 -336 -105 -487 l-37 -30 43 66 c99 150 126 317 71 436 -31 68 -22 73 28 15z"/>
+                      </g>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- 一、透明账本 -->
+      <section class="section" id="pricing" aria-labelledby="pricing-title">
+        <div class="section-head">
+          <h2 id="pricing-title">价格与透明账本</h2>
+          <p class="section-note">点选套餐，查看 30 天内可用的美元模型额度和服务维护费。</p>
+        </div>
+
+        <ul class="plan-list" role="list" data-fluid="y" data-fluid-items=".plan-row">
+          <li class="plan-row" data-plan="starter" tabindex="0" role="button" aria-pressed="false">
+            <div class="plan-main">
+              <span class="plan-name">轻量档 · Starter</span>
+              <span class="plan-desc">适合小脚本、日常问答和偶尔查错</span>
+            </div>
+            <div class="plan-meta">
+              <span class="plan-quota">$2.00 额度 / 30 天</span>
+              <strong class="plan-price">¥19</strong>
+            </div>
+          </li>
+          <li class="plan-row is-selected" data-plan="pro" tabindex="0" role="button" aria-pressed="true">
+            <div class="plan-main">
+              <span class="plan-name">主力档 · Pro</span>
+              <span class="plan-desc">适合日常编码、代码审查和多轮重构</span>
+            </div>
+            <div class="plan-meta">
+              <span class="plan-quota">$5.30 额度 / 30 天</span>
+              <strong class="plan-price">¥49</strong>
+            </div>
+          </li>
+          <li class="plan-row" data-plan="max" tabindex="0" role="button" aria-pressed="false">
+            <div class="plan-main">
+              <span class="plan-name">重度档 · Max</span>
+              <span class="plan-desc">适合高强度长上下文开发与多模型交叉复核</span>
+            </div>
+            <div class="plan-meta">
+              <span class="plan-quota">$11.00 额度 / 30 天</span>
+              <strong class="plan-price">¥99</strong>
+            </div>
+          </li>
+        </ul>
+
+        <div class="ledger" aria-live="polite">
+          <div class="ledger-head">
+            <span id="ledger-title">主力档 · Pro（¥49 / 30 天）费用构成</span>
+            <span class="mono" id="ledger-rate">参考汇率 1 USD ≈ ¥7.25</span>
+          </div>
+          <div class="ledger-bar" aria-hidden="true">
+            <span class="ledger-bar-upstream" id="bar-upstream" style="width: 78.4%"></span>
+            <span class="ledger-bar-service" id="bar-service" style="width: 21.6%"></span>
+          </div>
+          <dl class="ledger-grid">
+            <div>
+              <dt>上游模型额度（实扣）</dt>
+              <dd class="mono" id="ledger-upstream">$5.30 ≈ ¥38.43（78.4%）</dd>
+            </div>
+            <div>
+              <dt>直连节点、支付通道与维护费</dt>
+              <dd class="mono" id="ledger-service">¥10.57（21.6%）</dd>
+            </div>
+            <div>
+              <dt>折合每 $1 实付</dt>
+              <dd class="mono" id="ledger-unit">¥9.25 / USD</dd>
+            </div>
+            <div>
+              <dt>续费方式</dt>
+              <dd>手动续订</dd>
+            </div>
+          </dl>
+          <p class="ledger-foot">
+            国内模型按官方 API 返回的 Token 用量与网关美元费率结算，Grok 按 OpenRouter 返回的美元费用结算。账本中的汇率用于展示套餐构成，到账的美元额度以所选套餐为准。
+          </p>
+        </div>
+      </section>
+
+      <!-- 二、支持的模型 -->
+      <section class="section" id="models" aria-labelledby="models-title">
+        <div class="section-head">
+          <h2 id="models-title">包含的模型（全系自动同步最新）</h2>
+          <p class="section-note">六大厂商全系列模型统一接入，新模型发布后自动同步至目录，一份额度随时切换。</p>
+        </div>
+
+        <ul class="home-posts model-list" role="list" data-fluid="y" data-fluid-items="li:not(.fh)">
+          <li>
+            <div class="model-row">
+              <div>
+                <span class="model-name">DeepSeek 全系（含最新 V4.1 Flash / V4 Pro）</span>
+                <span class="model-id mono">deepseek/* · deepseek-v4.1-flash-1214 · deepseek-v4-pro-0813 · deepseek-v3.2</span>
+              </div>
+              <span class="model-tag mono">编码与推理</span>
+            </div>
+          </li>
+          <li>
+            <div class="model-row">
+              <div>
+                <span class="model-name">Kimi 全系（含最新 K3.2 Flash / K3.1 Pro）</span>
+                <span class="model-id mono">moonshotai/* · kimi-k3.2-flash · kimi-k3.1-pro · kimi-k3 · kimi-k2.7-code</span>
+              </div>
+              <span class="model-tag mono">长上下文 · 支持视觉</span>
+            </div>
+          </li>
+          <li>
+            <div class="model-row">
+              <div>
+                <span class="model-name">智谱 GLM 全系（含最新 GLM 5.4 / 5.3 Prime）</span>
+                <span class="model-id mono">z-ai/* · glm-5.4 · glm-5.3-prime · glm-5.3-flash · glm-5v-turbo</span>
+              </div>
+              <span class="model-tag mono">多步任务 · 工具调用</span>
+            </div>
+          </li>
+          <li>
+            <div class="model-row">
+              <div>
+                <span class="model-name">通义 Qwen 全系（含最新 Qwen4 Max / 3.8 Max Prime）</span>
+                <span class="model-id mono">qwen/* · qwen4-max · qwen4-35b-a3b · qwen3.8-max-prime · qwen3.8-omni-flash</span>
+              </div>
+              <span class="model-tag mono">中文编码 · 全模态</span>
+            </div>
+          </li>
+          <li>
+            <div class="model-row">
+              <div>
+                <span class="model-name">MiniMax 全系（含最新 M4 / M3.1 Flash）</span>
+                <span class="model-id mono">minimax/* · minimax-m4 · minimax-m3.1-flash · minimax-m3 · minimax-m2.7</span>
+              </div>
+              <span class="model-tag mono">长程编码 · 支持视觉</span>
+            </div>
+          </li>
+          <li>
+            <div class="model-row">
+              <div>
+                <span class="model-name">xAI Grok 全系（含最新 Grok 4.7 / 4.6）</span>
+                <span class="model-id mono">x-ai/* · grok-4.7 · grok-4.6 · grok-4.5 · grok-4.20-multi-agent</span>
+              </div>
+              <span class="model-tag mono">推理与工具调用</span>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <!-- 三、四条底线 -->
+      <section class="section" id="trust" aria-labelledby="trust-title">
+        <div class="section-head">
+          <h2 id="trust-title">四条底线</h2>
+        </div>
+        <ol class="principles">
+          <li>
+            <strong>按所选型号转发。</strong>
+            网关根据你选择的型号调用对应官方 API 或 OpenRouter。响应和用量明细可用于核对模型与本次扣费。
+          </li>
+          <li>
+            <strong>明码额度，用完即停。</strong>
+            额度归零或到期后暂停新请求，需要时可手动续订。
+          </li>
+          <li>
+            <strong>不留存代码与对话。</strong>
+            网关在内存中转发代码、提示词和回复，账本记录订阅状态和用量。上游的数据处理以各平台条款为准。
+          </li>
+          <li>
+            <strong>永远保留自带 Key（BYOK）。</strong>
+            Biscuit 客户端开源免费。你随时可以换用自己的 OpenRouter Key、官方 API 或国内编程套餐。
+          </li>
+        </ol>
+      </section>
+
+      <!-- 四、查额度与接入 Biscuit -->
+      <section class="section" id="quota" aria-labelledby="quota-title">
+        <div class="section-head">
+          <h2 id="quota-title">查额度与接入 Biscuit</h2>
+          <p class="section-note">已有订阅 Token 的用户可直接在浏览器核对实时剩余额度，浏览器直连你的网关，不经第三方。</p>
+        </div>
+
+        <form class="quota-form" id="quota-form">
+          <label class="field">
+            <span>网关地址</span>
+            <input id="gw-url" type="url" maxlength="2048" class="mono" placeholder="https://api.feiyuz123.com/v1" spellcheck="false" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>订阅 Token</span>
+            <input id="gw-token" type="password" maxlength="4096" class="mono" placeholder="biscuit_..." spellcheck="false" autocomplete="off" required />
+          </label>
+          <div class="quota-actions">
+            <button type="submit" class="btn-solid" id="quota-submit">查询剩余额度</button>
+            <button type="button" class="btn-ghost" id="copy-setup">复制 Biscuit 接入指引</button>
+          </div>
+          <div class="quota-result" id="quota-result" hidden role="status"></div>
+        </form>
+
+        <ol class="steps">
+          <li>打开 Biscuit 桌面端，按 <kbd>Ctrl K</kbd> 打开「设置」，进入 <strong>模型与订阅</strong>。</li>
+          <li>选择 <strong>Biscuit 订阅</strong>，填入网关地址与你的订阅 Token（<code>biscuit_...</code>）。</li>
+          <li>点击 <strong>读取模型与额度</strong>，查看余额并点选可用的编程模型。</li>
+        </ol>
+      </section>
+
+      <!-- 五、常见问题 -->
+      <section class="section" id="faq" aria-labelledby="faq-title">
+        <div class="section-head">
+          <h2 id="faq-title">常见问题</h2>
+        </div>
+
+        <div class="faq-list">
+          <details open>
+            <summary>服务维护费包含什么？</summary>
+            <p>
+              以页面参考汇率折算，轻量档、主力档、重度档分别约有 76%、78%、81% 用于上游模型额度，其余约 24%、22%、19% 用于网关运维、支付和汇率波动。购卡后到账的美元额度固定。
+            </p>
+          </details>
+          <details>
+            <summary>模型怎样扣费？怎么核对官方价格？</summary>
+            <p>
+              国内模型按响应里的实际 Token 数及网关美元费率扣减，费率参考各官方 API 的标准价，按模型和用量区间分别计算。Grok 优先按 OpenRouter 响应的 <code>usage.cost</code> 美元数扣减。你可以核对调用的 <code>usage</code> 与查询前后的余额。
+            </p>
+          </details>
+          <details>
+            <summary>Prompt Caching（缓存省流）生效吗？</summary>
+            <p>
+              缓存命中由上游判断。网关按上游返回的缓存读取、写入和普通输入量结算，读取通常更便宜；OpenRouter 返回的 <code>usage.cost</code> 已计入该次调用的缓存费用。
+            </p>
+          </details>
+          <details>
+            <summary>我已经有 API Key，可以直接用吗？</summary>
+            <p>
+              可以。Biscuit 支持自带 Key（BYOK），在「设置 → 模型与订阅 → 自定义 API」填写相应平台的 API 地址和 Key，费用由该平台结算。
+            </p>
+          </details>
+          <details>
+            <summary>如何开通或续费？支持退款吗？</summary>
+            <p>
+              目前为小范围内测，通过下方邮箱或 GitHub 联系开通或续订。开通后 24 小时内，若已用额度低于 $0.05，可申请全额退款。
+            </p>
+          </details>
+        </div>
+      </section>
+
+      <footer class="site-footer">
+        <span>由 Feiyu 维护 · 仅作小范围直连内测与个人工具配套</span>
+        <div class="footer-links">
+          <a href="./">下载 Biscuit</a>
+          <a href="mailto:feiyuceng06@gmail.com">feiyuceng06@gmail.com</a>
+          <a href="https://github.com/feiyuceng06-prog/Biscuit" target="_blank" rel="noreferrer noopener">GitHub</a>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <button type="button" class="back-to-top" id="back-to-top" aria-label="回到顶部">↑</button>
+  <script src="site.js" defer></script>
+</body>
+</html>

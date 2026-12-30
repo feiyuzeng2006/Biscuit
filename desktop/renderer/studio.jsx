@@ -179,14 +179,12 @@ function Finder({ api, close, visible, focusFile, needDesk, scope }) {
         <button disabled={!chosen} onClick={() => pick(chosen)}><ArrowUpRight size={15}/>打开<kbd>↵</kbd></button>
         {chosen?.source && <button onClick={() => pick(chosen, 'source')}>定位导入行</button>}
         <button disabled={!chosen} onClick={() => pick(chosen, 'reference')}><AtSign size={14}/>{chosen?.frame ? '引用该行' : '引用'}<kbd>Shift ↵</kbd></button>
-        {visible && <button disabled={!chosen} onClick={() => pick(chosen, 'map')}>
-          <LocateFixed size={15}/>查看关系<kbd>Ctrl ↵</kbd></button>}
       </footer>
     </>}
   </Sheet>;
 }
 
-function Studio({ api, workspace, status, visible, needDesk, panel, models }) {
+function Studio({ api, workspace, status, visible, needDesk, panel, models, modelsTrusted, connections }) {
   const [focus, setFocus] = useState(null);
   const close = () => api.open(null);
   return <>
@@ -200,9 +198,8 @@ function Studio({ api, workspace, status, visible, needDesk, panel, models }) {
     </Sheet>}
     {(panel === 'find' || panel?.section) && <Finder api={api} close={close} visible={visible} scope={panel}
       needDesk={needDesk} focusFile={setFocus} />}
-    {panel === 'connections' && <Sheet label="模型与订阅" kind="connections" close={close}>
-      <Connections api={api} workspace={workspace} status={status} models={models} close={close}/>
-    </Sheet>}
+    {connections && createPortal(<Connections api={api} workspace={workspace} status={status}
+      models={models} trusted={modelsTrusted} view={connections.view}/>, connections.node)}
   </>;
 }
 
@@ -212,7 +209,7 @@ window.createBiscuitStudio = (node, actions) => {
   const root = createRoot(node);
   const waiting = new Map();
   let sequence = 0;
-  let state = { workspace: '', needDesk: false, status: {}, models: [], visible: false, panel: null };
+  let state = { workspace: '', needDesk: false, status: {}, models: [], modelsTrusted: undefined, visible: false, panel: null };
   const render = () => root.render(<Studio key={state.workspace} api={api} {...state}/>);
   const clients = createClients(desktop, actions.termTheme);
   const api = {
@@ -220,6 +217,10 @@ window.createBiscuitStudio = (node, actions) => {
     open(panel) {
       if (panel) actions.dismissLayers();
       state = { ...state, panel };
+      render();
+    },
+    showConnections(node, view) {
+      state = { ...state, connections: node ? { node, view } : null };
       render();
     },
     update(fields) {
@@ -232,7 +233,7 @@ window.createBiscuitStudio = (node, actions) => {
         for (const request of waiting.values()) request.fail(abort());
         api.deliveryDraft = null;
         clients.reset();
-        state = { ...state, panel: null, status: {}, models: [] };
+        state = { ...state, panel: null, status: {}, models: [], modelsTrusted: undefined };
       }
       state = { ...state, ...fields };
       render();

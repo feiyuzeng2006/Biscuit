@@ -156,9 +156,15 @@ def main() -> int:
             print(f"错误：读不了 schema —— {exc}", file=sys.stderr)
             return 2
 
+    from .providers import InvalidAPIBase
     tracer = trace.Trace(workspace)
     try:
         agent = Feiyu(workspace, model=chosen, trace=tracer)
+    except InvalidAPIBase as exc:
+        if not args.serve:
+            print(f"错误：{exc}", file=sys.stderr)
+            return 1
+        agent = Feiyu(workspace, trace=tracer)
     except (ValueError, RuntimeError) as exc:
         print(f"错误：{exc}", file=sys.stderr)
         return 1

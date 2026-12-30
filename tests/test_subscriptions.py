@@ -293,6 +293,89 @@ class AccountTests(unittest.TestCase):
         self.assertTrue(agent.use_model("metered"))
         self.assertEqual(keys.pick_default(), "metered")
 
+    def test_gateway_catalog_quota_activation_and_inference(self):
+        token = "biscuit-fixture-subscription"
+        model = "anthropic/claude-sonnet-4.6"
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                calls.append((self.path, self.headers.get("Authorization")))
+                if self.path == "/v1/models":
+                    result = {"data": [dict(id=model, name="Claude", vision=True, tools=True,
+                                            context_length=200000, max_completion_tokens=4000)]}
+                elif self.path == "/v1/quota":
+                    result = dict(plan="测试", status="active", remaining_usd=2.5, limit_usd=3,
+                                  used_usd=0.5, expires_at="2035-01-01T00:00:00Z")
+                elif self.path == "/redirect/v1/quota":
+                    self.send_response(302)
+                    self.send_header("Location", "/v1/quota")
+                    self.end_headers()
+                    return
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(result).encode())
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path, self.headers.get("Authorization"), request["model"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                chunk = dict(id="fixture", object="chat.completion.chunk", created=0, model=model,
+                             choices=[dict(index=0, delta=dict(content="gateway works"), finish_reason="stop")])
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n").encode())
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as http:
+            worker = threading.Thread(target=http.serve_forever, daemon=True)
+            worker.start()
+            try:
+                base = f"http://127.0.0.1:{http.server_port}"
+                proto = io.StringIO()
+                agent = Feiyu(self.workspace)
+                server = serve.Server(agent, self.workspace, None, serve.Protocol(proto), trusted=True)
+                connection = server.connections
+                credentials = dict(base_url=base, key=token)
+                with self.assertRaises(chatgpt.AccountError):
+                    subscriptions.gateway_quota(base + "/redirect/v1", token)
+                self.assertEqual([call[0] for call in calls], ["/redirect/v1/quota"])
+                connection.network.acquire()
+                connection.fetch(dict(action="gateway_models", **credentials))
+                self.assertEqual(json.loads(proto.getvalue().splitlines()[-1])["quota"]["remaining_usd"], 2.5)
+                connection.activate(dict(action="gateway_activate", model=model, **dict(credentials, key="wrong")))
+                self.assertFalse(agent.ready)
+                connection.activate(dict(action="gateway_activate", model=model, **credentials))
+                self.assertTrue(agent.ready)
+                self.assertEqual(keys.load()[agent.name]["plan"], subscriptions.GATEWAY)
+                self.assertEqual(agent.backend.max_tokens, 4000)
+                self.assertTrue(agent.backend.vision)
+                self.assertNotIn(token, proto.getvalue())
+                self.assertEqual(subscriptions.gateway_credentials({"source": agent.name}), (base + "/v1", token))
+                agent.backend.add_user_message("ping")
+                self.assertEqual(agent.backend.run_turn(lambda _: None).text, "gateway works")
+                self.assertEqual(calls[-1], ("/v1/chat/completions", "Bearer " + token, model))
+                self.assertEqual([call[1] for call in calls], ["Bearer " + token] * len(calls))
+                agent.backend.client.close()
+            finally:
+                http.shutdown()
+                worker.join()
+
+    def test_gateway_requires_https_except_explicit_loopback(self):
+        self.assertEqual(subscriptions.gateway_url("https://API.Example.com/v1/"), "https://api.example.com/v1")
+        self.assertEqual(subscriptions.gateway_url("http://[::1]:8787"), "http://[::1]:8787/v1")
+        for value in ("http://example.com/v1", "http://localhost.example.com", "https://user@host/v1",
+                      "https://host/v1?token=test", "https://host/v1#token", "https://host/v1\\x",
+                      "//host/v1", "https://host:wrong", "https://host/../v1"):
+            with self.subTest(value=value), self.assertRaises(chatgpt.AccountError):
+                subscriptions.gateway_url(value)
+
     def test_go_catalog_accepts_only_chat_models_with_tools_and_no_credentials(self):
         payload = {"data": [
             dict(id="missing-tools", type="chat"),

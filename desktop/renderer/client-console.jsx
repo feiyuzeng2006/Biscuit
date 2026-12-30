@@ -5,12 +5,6 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 export function createClients(desktop, theme) {
   const invoke = (command, args) => desktop.core.invoke(command, args);
   const open = new Map();
-  function update() {
-    const badge = document.getElementById('client-count');
-    const count = [...open.values()].filter(s => s.running).length;
-    badge.hidden = count === 0;
-    badge.textContent = count + ' 个终端';
-  }
   function stop(id, notify = true) {
     const session = open.get(id);
     if (!session) return;
@@ -18,7 +12,6 @@ export function createClients(desktop, theme) {
     open.delete(id);
     session.terminal.dispose();
     session.host.remove();
-    update();
   }
   desktop?.event.listen('feiyu://client', ({ payload }) => {
     const session = open.get(payload.id);
@@ -26,7 +19,6 @@ export function createClients(desktop, theme) {
     if (payload.ended) {
       session.running = false;
       session.status('已结束，退出码 ' + payload.exitCode);
-      update();
     } else session.terminal.write(payload.data);
   });
   new MutationObserver(() => {
@@ -63,9 +55,7 @@ export function createClients(desktop, theme) {
             if (open.get(id) !== entry) return;
             entry.running = false;
             entry.status(String(e.message || e).replace(/^.*?Error: /, ''));
-            update();
           });
-        update();
       } else {
         entry.status = status;
         node.append(entry.host);

@@ -15,20 +15,20 @@
   grid-template-rows: auto auto auto minmax(32px, calc(36% - 106px)) auto minmax(0, 1fr) auto;
 }
 .files-head, .files-location, .preview-footer { display: flex; align-items: center; gap: 6px; }
-.files-head { min-height: 44px; padding: 0 8px 0 14px; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.files-head { min-height: 36px; padding: 0 6px 0 12px; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .files-head div { display: flex; gap: 2px; }
-.files-head strong { font-weight: 600; }
-.files-location { margin: 2px 8px; color: var(--muted); }
+.files-head strong { font-size: 12px; font-weight: 600; color: var(--muted); }
+.files-location { margin: 2px 6px; color: var(--muted); font-family: var(--font-mono); font-size: 12px; }
 .files-location span, .preview-footer span:first-child, .file-row span {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.files-filter { min-height: 30px; margin: 0 10px 4px; padding-inline: 9px; font-size: 12px; }
+.files-filter { min-height: 28px; margin: 0 8px 4px; padding-inline: 8px; font-family: var(--font-mono); font-size: 12px; }
 .files-list, .file-preview { min-height: 0; min-width: 0; overflow: auto; overscroll-behavior: contain; }
-.files-list { padding: 0 7px 4px; }
-.file-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 31px; text-align: left; color: var(--soft); }
+.files-list { padding: 0 6px 4px; }
+.file-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 2px 6px; border-radius: 6px; text-align: left; color: var(--soft); }
 .file-kind { color: var(--muted); }
-.file-row[data-selected="true"] { background: var(--selected); color: var(--text); font-weight: 550; }
-.file-row[data-selected="true"] .file-kind { color: var(--info); }
+.file-row[data-selected="true"] { background: var(--selected); color: var(--text); font-weight: 600; }
+.file-row[data-selected="true"] .file-kind { color: var(--blue); }
 .files-list :focus-visible, .file-tabs :focus-visible, .file-preview:focus-visible { outline-offset: -2px; }
 .files-empty { margin: 0; padding: 9px 11px; color: var(--muted); font-size: 12px; }
 .files-empty[role="alert"] { color: var(--alert); overflow-wrap: anywhere; }
@@ -65,16 +65,17 @@
 .preview-footer { justify-content: space-between; min-height: 30px; padding: 0 11px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 .preview-footer span:nth-child(2) { flex: none; margin-left: auto; }
 .quote-source { display: inline-flex; align-items: center; gap: 4px; color: var(--blue); min-height: 26px; white-space: nowrap; font-size: 12px; }
-::highlight(preview-keyword) { color: #8042AC; }
-::highlight(preview-literal) { color: #127461; }
-::highlight(preview-name) { color: #214CC1; }
-::highlight(preview-number) { color: #994419; }
-::highlight(preview-comment) { color: #687688; }
-:root[data-theme="dark"] ::highlight(preview-keyword) { color: #CCAEFF; }
-:root[data-theme="dark"] ::highlight(preview-literal) { color: #81D9BE; }
-:root[data-theme="dark"] ::highlight(preview-name) { color: #98BAFF; }
-:root[data-theme="dark"] ::highlight(preview-number) { color: #FFC498; }
-:root[data-theme="dark"] ::highlight(preview-comment) { color: #94A4BC; }
+/* CodePad syntax palette (codepad.xml / codepad-dark.xml) */
+::highlight(preview-keyword) { color: #234d81; }
+::highlight(preview-literal) { color: #315a4a; }
+::highlight(preview-name) { color: #2563eb; }
+::highlight(preview-number) { color: #654976; }
+::highlight(preview-comment) { color: #696969; }
+:root[data-theme="dark"] ::highlight(preview-keyword) { color: #9bbcff; }
+:root[data-theme="dark"] ::highlight(preview-literal) { color: #89d9a6; }
+:root[data-theme="dark"] ::highlight(preview-name) { color: #c3d7ff; }
+:root[data-theme="dark"] ::highlight(preview-number) { color: #d8afe9; }
+:root[data-theme="dark"] ::highlight(preview-comment) { color: #a1a1a6; }
 .file-preview { margin-inline: 10px; }
 .backend-error {
   position: fixed; top: calc(var(--bar) + 8px); left: 50%; translate: -50% 0; z-index: 9;

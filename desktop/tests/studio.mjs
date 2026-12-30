@@ -50,7 +50,17 @@ if (process.platform !== 'win32') {
     'while read -r line; do echo "fixture-input $line"; done',
   ].join('\n') + '\n', { mode: 0o700 });
 }
-const fixture = await dialogueFixture(codingTurn);
+const gatewayToken = 'biscuit-loopback-test';
+const fixture = await dialogueFixture(codingTurn, (url, headers) => {
+  if (headers.authorization !== 'Bearer ' + gatewayToken) return null;
+  if (url === '/v1/models') return {data: [
+    {id:'openai/gpt-fixture', name:'GPT fixture', vision:true, tools:true, context_length:100000},
+    {id:'anthropic/claude-fixture', name:'Claude fixture', vision:true, tools:true, context_length:200000},
+  ]};
+  if (url === '/v1/quota') return {plan:'Biscuit Test', limit_usd:10, used_usd:2.5,
+    remaining_usd:7.5, expires_at:'2099-01-01T00:00:00Z', status:'active'};
+  return null;
+});
 const offline = { kind: 'openai', key: 'synthetic', model: 'local', base_url: fixture.url };
 env.NO_PROXY = env.no_proxy = '127.0.0.1,localhost,::1';
 const source = (await fs.readFile(path.join(workspace, 'feiyu', 'agent.py'), 'utf8')).split(/\r?\n/);
@@ -91,9 +101,8 @@ try {
   page.on('console', msg => { if (msg.type() === 'error') { errors.push(msg.text()); console.error(msg.text()); } });
   page.on('request', r => { if (/^https?:/.test(r.url())) errors.push(r.url()); });
   await expect(page.locator('#startup')).toHaveCount(0);
-  await expect(page.locator('.map-path')).toBeVisible({timeout:13000});
-  await expect(page.locator('.project h1')).toHaveText('Biscuit');
-  await expect(page.locator('.branch')).toHaveText('main');
+  await expect(page.locator('.quiet-mark')).toBeVisible({timeout:13000});
+  await expect(page.locator('#desk-path')).toHaveText('Biscuit');
   for (const [width,height] of [[1440,920],[800,560],[1100,730]]) {
     await resize(app, page, width, height);
     for (const theme of ['light', 'dark']) {
@@ -104,14 +113,12 @@ try {
         return {
           overlap: rect('.project').bottom - rect('.composer__box').top,
           cut: rect('.project').top - rect('.bar').bottom,
-          right: rect('.open-finder').right - window.innerWidth,
-          tooSmall: rect('.map-core').width < 45,
+          markWidth: rect('.quiet-mark').width,
         };
       });
       expect(layout.overlap, JSON.stringify(layout)).toBeLessThanOrEqual(0);
       expect(layout.cut).toBeGreaterThanOrEqual(-1);
-      expect(layout.right).toBeLessThan(0);
-      expect(layout.tooSmall).toBe(false);
+      expect(layout.markWidth).toBeGreaterThanOrEqual(60);
     }
   }
   await resize(app, page, 1440, 920);
@@ -150,7 +157,7 @@ try {
     clipboardData.setData('text/plain', value);
     target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   }, text);
-  await page.locator('.open-finder').click();
+  await page.locator('#find-code').click();
   await paste(search, trace);
   const pasted = page.getByRole('textbox', { name: '报错或问题描述' });
   await expect(pasted).toBeFocused();
@@ -173,7 +180,7 @@ try {
   await pasted.press('Shift+Enter');
   await expect(page.locator('#input')).toHaveValue('@feiyu/agent.py:' + useLine + ' ');
   await page.locator('#input').fill('');
-  await page.locator('.open-finder').click();
+  await page.locator('#find-code').click();
   await paste(search, 'one\n' + 'line '.repeat(3000) + '\n' + trace);
   await expect(pasted).toHaveValue(/ValueError: Unknown model$/);
   await expect(page.getByText('内容过长，已保留开头和结尾')).toBeVisible();
@@ -187,40 +194,37 @@ try {
   await expect(page.locator('#input')).toHaveValue('');
   await page.getByRole('button', { name: '收起文件面板' }).click();
   await resize(app, page, 1440, 920);
-  await page.locator('.open-finder').click();
-  await search.fill('use_model');
-  await expect(page.locator('#candidate-0 b')).toHaveText('use_model');
-  await search.press('Control+Enter');
-  await expect(page.locator('.position-columns > div').first().locator('.map-location').first()).toContainText('use_model');
-  await page.getByTitle('查看全部符号').click();
-  const filter = page.getByRole('combobox', { name: '筛选文件关系' });
-  await filter.fill('use_model');
-  await expect(page.locator('#candidate-0 code')).toHaveText('L' + useLine);
-  await page.locator('.finder-sections button').filter({hasText:'引用'}).click();
-  await expect(page.locator('#code-results [role=option]').nth(6)).toBeVisible();
-  await shot('relations');
-  await page.locator('.finder-sections button').filter({hasText:'依赖'}).click();
-  await filter.fill('providers.py');
-  const importLine = source.findIndex(line => /from \.providers import /.test(line)) + 1;
-  expect(importLine).toBeGreaterThan(0);
-  await page.getByRole('button', { name: '定位导入行' }).click();
-  await expect(page.locator('.preview-text')).toHaveAttribute('data-line', String(importLine));
-  await expect(page.locator('.preview-footer')).toContainText('agent.py');
-  await page.getByRole('button', { name: '收起文件面板' }).click();
   await page.locator('#input').fill('检查');
-  await page.getByTitle('查看全部相关测试').click();
-  await filter.fill('test_agent.py');
-  await filter.press('Shift+Enter');
+  await page.locator('#find-code').click();
+  await search.fill('test_agent.py');
+  await expect(page.locator('#candidate-0 small')).toHaveText('tests/test_agent.py');
+  await search.press('Shift+Enter');
   await expect(page.locator('#input')).toHaveValue('检查 @tests/test_agent.py ');
   await page.locator('#input').fill('');
-  await page.getByTitle('返回项目概览').click();
-  await page.locator('#connections').click();
+  await expect(page.locator('#connections')).toHaveCount(0);
+  await page.locator('#model').click();
+  await page.getByRole('button', {name:'管理模型与订阅…'}).click();
+  const settings = page.locator('#shelf');
+  const modelTab = settings.getByRole('tab', {name:'模型与订阅'});
+  await expect(modelTab).toHaveAttribute('aria-selected', 'true');
+  const section = name => settings.locator('#shelf-list').getByRole('button', {name, exact:true});
+  const source = name => settings.getByRole('tab', {name, exact:true});
+  await expect(settings.locator('#shelf-list button')).toHaveCount(2);
+  await expect(settings.locator('#shelf-find')).toBeHidden();
+  await expect(page.getByRole('heading', {name:'我的模型'})).toBeVisible();
+  await settings.getByRole('tab', {name:/技能/}).click();
+  await settings.locator('#shelf-find').fill('筛选值');
+  await settings.getByRole('tab', {name:'通用'}).click();
+  await expect(settings.locator('#shelf-find')).toBeHidden();
+  await modelTab.click();
+  await expect(settings.locator('#shelf-find')).toHaveValue('');
+  await source('ChatGPT 账户').click();
   await expect(page.getByText('Continue with ChatGPT')).toBeVisible();
   await shot('subscriptions');
-  await page.getByRole('button', { name:'编程套餐', exact:true }).click();
+  await source('国内编程套餐').click();
   await expect(page.getByLabel('套餐密钥')).toBeVisible();
   await shot('plans');
-  await page.getByRole('button', { name:'官方客户端', exact:true }).click();
+  await section('官方客户端').click();
   await expect(page.locator('.client-list .provider-row')).toHaveCount(5);
   await shot('clients');
   if (process.platform !== 'win32') {
@@ -230,7 +234,6 @@ try {
     const terminal = page.locator('.client-console .xterm-rows');
     await expect(page.locator('.client-choice')).not.toContainText('client-choice-fixture');
     await shot('client-choice');
-    await expect(page.locator('#client-count')).toBeHidden();
     await page.getByRole('button', { name: /使用本机配置/ }).click();
     await expect(terminal).toContainText('Biscuit fixture live');
     await expect(terminal).toContainText('profile local');
@@ -241,15 +244,12 @@ try {
     await page.keyboard.press('Escape');
     await expect(terminal).toBeVisible();
     await page.getByTitle('收起终端').click();
-    await expect(page.locator('#client-count')).toBeVisible();
-    await page.locator('#connections').click();
-    await page.getByRole('button', { name:'官方客户端', exact:true }).click();
+    await expect(settings).toBeVisible();
     await expect(client).toContainText('回到终端');
     await client.click();
     await expect(terminal).toContainText('fixture-input hello');
     await page.getByRole('button', {name:'结束',exact:true}).click();
     await page.getByRole('button', {name:'确认结束',exact:true}).click();
-    await expect(page.locator('#client-count')).toBeHidden();
     await page.getByTitle('返回客户端列表').click();
     await expect(client).toContainText('启动');
     await client.click();
@@ -259,7 +259,8 @@ try {
     await page.getByRole('button', {name:'确认结束',exact:true}).click();
     await page.getByTitle('返回客户端列表').click();
   }
-  await page.getByRole('button', { name:'编程套餐', exact:true }).click();
+  await section('模型与订阅').click();
+  await source('国内编程套餐').click();
   const key = page.getByLabel('套餐密钥');
   const plan = page.locator('.plan-form select');
   await key.fill('different-region');
@@ -270,17 +271,51 @@ try {
   await expect(page.locator('.provider-warning')).toContainText('sk-sp-');
   await key.fill('sk-sp-test-no-network');
   await page.getByLabel('配置名称').fill('离线测试');
-  const model = await page.getByLabel('模型 ID').inputValue();
   await page.getByRole('button', {name:'保存并使用'}).click();
-  await expect(page.locator('dialog.connections')).toHaveCount(0);
-  await expect(page.locator('#model')).toHaveText(model);
-  await page.locator('#connections').click();
-  await page.getByRole('button', {name:'已保存的模型'}).click();
-  await expect(page.locator('.saved .using')).toHaveText('使用中');
+  await expect(page.locator('.connection-progress')).toContainText('已切换模型');
+  const planRow = page.locator('.saved-row').filter({hasText:'离线测试'});
+  await expect(planRow.locator('.using')).toHaveText('使用中');
   await expect(page.locator('body')).not.toContainText('sk-sp-test-no-network');
   await page.getByTitle('移除 离线测试').click();
-  await page.getByRole('button', { name:'移除', exact:true }).click();
-  await expect(page.locator('.saved .account-head')).toHaveCount(0);
+  await page.getByRole('button', { name:'确认移除', exact:true }).click();
+  await expect(planRow).toHaveCount(0);
+  await source('Biscuit 订阅').click();
+  await page.getByLabel('网关地址').fill(fixture.url);
+  await page.getByLabel('订阅 Token', {exact:true}).fill(gatewayToken);
+  await page.getByRole('button', {name:'读取模型与额度'}).click();
+  await expect(page.locator('.gateway-quota')).toContainText('$7.50');
+  await shot('gateway-subscription');
+  const gpt = page.locator('.gateway-catalog button').filter({hasText:'GPT fixture'});
+  await gpt.click();
+  await expect(gpt).toContainText('使用中');
+  await expect(page.getByLabel('订阅 Token', {exact:true})).toHaveValue('');
+  await page.getByRole('button', {name:'读取模型与额度'}).click();
+  await expect(page.locator('.gateway-quota')).toContainText('有效');
+  const gatewayRow = page.locator('.saved-row').filter({hasText:'openai/gpt-fixture'});
+  await expect(gatewayRow.locator('.using')).toHaveText('使用中');
+  const localRow = page.locator('.saved-row').filter({hasText:'本地模型'});
+  await localRow.getByRole('button', {name:'使用', exact:true}).click();
+  await expect(localRow.locator('.using')).toHaveText('使用中');
+  await gatewayRow.getByRole('button', {name:'使用', exact:true}).click();
+  await expect(gatewayRow.locator('.using')).toHaveText('使用中');
+  await shot('saved-models');
+  await expect(page.locator('body')).not.toContainText(gatewayToken);
+  await gatewayRow.getByRole('button', {name:/移除/}).click();
+  await gatewayRow.getByRole('button', {name:'确认移除', exact:true}).click();
+  await expect(gatewayRow).toHaveCount(0);
+  await page.getByRole('button', {name:'编辑模型 本地模型'}).click();
+  await expect(page.getByLabel('API key', {exact:true})).toBeVisible();
+  await shot('custom-api-settings');
+  await page.getByRole('button', {name:'取消', exact:true}).click();
+  await source('自定义 API').click();
+  await expect(page.getByLabel('API key', {exact:true})).toBeVisible();
+  await page.getByLabel('API key', {exact:true}).press('Escape');
+  await expect(page.locator('#input')).toBeFocused();
+  await page.locator('#model').click();
+  await expect(page.locator('#model-options')).toContainText('本地模型');
+  await page.getByRole('button', {name:'管理模型与订阅…'}).click();
+  await expect(page.getByLabel('网关地址')).toHaveValue(fixture.url);
+  await expect(page.getByLabel('订阅 Token', {exact:true})).toHaveValue('');
   await page.keyboard.press('Escape');
   await expect(page.locator('#model')).toHaveText('连接模型');
   const stored = JSON.parse(await fs.readFile(path.join(config,'models.json'), 'utf8'));

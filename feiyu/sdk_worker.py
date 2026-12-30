@@ -97,12 +97,10 @@ def worker_main():
                 if name.startswith('OPENAI_'):
                     os.environ.pop(name, None)
         if provider == 'anthropic':
-            from anthropic import Anthropic as Client
+            from anthropic import Anthropic as Client, DefaultHttpxClient
         else:
-            from openai import OpenAI as Client
-        if plan:
-            from openai import DefaultHttpxClient
-            req['client']['http_client'] = DefaultHttpxClient(follow_redirects=False)
+            from openai import OpenAI as Client, DefaultHttpxClient
+        req['client']['http_client'] = DefaultHttpxClient(follow_redirects=False)
         with Client(**req['client'], max_retries=0) as client:
             api = (client.messages if provider == 'anthropic' else client.responses
                    if provider == 'responses' else client.chat.completions)

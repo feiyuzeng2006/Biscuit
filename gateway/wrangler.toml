@@ -1,0 +1,14 @@
+name = "biscuit-subscription-gateway"
+main = "worker.mjs"
+compatibility_date = "2025-12-01"
+compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "api.feiyuz123.com", custom_domain = true }]
+
+[vars]
+ALLOWED_MODELS = "deepseek/*,moonshotai/*,moonshot/*,z-ai/*,zhipu/*,qwen/*,minimax/*,x-ai/*"
+CORS_ORIGIN = "https://biscuit.feiyuz123.com,https://pass.feiyuz123.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "biscuit-subscriptions"
+database_id = "39c10f2b-2851-44a9-a981-c3d920805c1a"

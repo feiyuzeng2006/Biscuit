@@ -57,8 +57,7 @@ export async function checkLayout(application,page,content) {
         expect(Math.abs(composer.x - reading.x)).toBeLessThanOrEqual(1);
         expect(Math.abs(composer.x + composer.width - reading.x - reading.width)).toBeLessThanOrEqual(1);
         if (width === 1440 && !open) {
-          const welcome = await page.locator('#hello').count() > 0;
-          expect(Math.abs(composer.width - (welcome ? 860 : 764))).toBeLessThanOrEqual(2);
+          expect(Math.abs(composer.width - 720)).toBeLessThanOrEqual(2);
         }
         if (open) {
           expect(g.rects['.files-panel'].x).toBeGreaterThanOrEqual(g.rects['.composer'].x+g.rects['.composer'].width);

@@ -118,7 +118,8 @@ class TestListModels(Base):
     def test_不跟重定向_key_不会被带过去(self):
         with self.assertRaises(ValueError) as caught:
             providers.list_models("openai", self.base + "/hop/v1", "sk-secret")
-        self.assertIn("/evil/v1/models", str(caught.exception))
+        self.assertIn("重定向", str(caught.exception))
+        self.assertNotIn("/evil/v1/models", str(caught.exception))
         self.assertNotIn("/evil/v1/models", [p for p, _ in _Api.seen])
 
     def test_报错说人话而且不带_key(self):
@@ -138,7 +139,9 @@ class TestListModels(Base):
         self.assertEqual(_Api.seen, [])
 
     def test_地址不是_http_就不发(self):
-        for bad in ("file:///etc/passwd", "ftp://x/v1", "api.deepseek.com"):
+        for bad in ("file:///etc/passwd", "ftp://x/v1", "api.deepseek.com",
+                    self.base + "/v1?key=sk-secret", self.base + "/v1/sk-secret",
+                    self.base + "/v1#fragment", self.base.replace("://", "://user:pw@")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 providers.list_models("openai", bad, "sk-secret")
         self.assertEqual(_Api.seen, [])

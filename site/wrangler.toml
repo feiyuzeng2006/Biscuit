@@ -1,0 +1,6 @@
+name = "biscuit-site"
+compatibility_date = "2025-12-01"
+routes = [{ pattern = "biscuit.feiyuz123.com", custom_domain = true }]
+
+[assets]
+directory = "./public"
