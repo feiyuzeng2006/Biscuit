@@ -1351,7 +1351,7 @@ function handle(ev) {
     }
 
     case "sessions":
-      drawTalks(rowsOf(ev.rows), ev.current);
+      drawTalks(rowsOf(ev.rows), ev.current, ev.new_request);
       break;
 
     case "opened":
@@ -1398,6 +1398,7 @@ function handle(ev) {
       break;
 
     case "gone":
+      pendingTopic = null;
       connectionGeneration++;
       online = false;
       closeSaying();
@@ -2709,7 +2710,14 @@ let deskNow = "";
 let pathSwitch;
 
 function setDesk(path) {
+  if (deskNow !== (path || "")) {
+    talkOrganization = readTalkOrganization(path);
+    allTalks = [];
+    currentTalk = pendingTopic = null;
+    renderTalks();
+  }
   deskNow = path || "";
+  $("new-section").disabled = !deskNow;
   document.dispatchEvent(new CustomEvent("feiyu:workspace", { detail: deskNow }));
   $("desk-path").textContent = path ? (String(path).split(/[\\/]/).filter(Boolean).at(-1) || path) : "—";
   $("desk-path").title = path || "";
@@ -2762,6 +2770,7 @@ function showDesks(on, focus = false) {
 }
 
 function resetDeskView() {
+  pendingTopic = null;
   connectionGeneration++;
   interruptedTurn = false;
   busy = false;
@@ -2840,6 +2849,8 @@ document.addEventListener("pointerdown", event => {
 
 const PIN_KEY = "feiyu.pinned";
 const SIDE_KEY = "feiyu.side";
+const TALK_ORGANIZATION_KEY = "feiyu.talk-organization:";
+const TALK_NAME_MAX = $("talk-name-input").maxLength;
 
 function pinned() {
   try { return new Set(JSON.parse(localStorage.getItem(PIN_KEY) || "[]")); }
@@ -2852,37 +2863,187 @@ function setPinned(set) {
 
 let allTalks = [];
 let currentTalk = null;
+let pendingTopic = null;
+let talkOrganization = readTalkOrganization();
+let talkActionTrigger = null;
 
+function readTalkOrganization(path) {
+  let saved;
+  try { saved = path && JSON.parse(localStorage.getItem(TALK_ORGANIZATION_KEY + path)); } catch {}
+  const entries = value => value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : [];
+  const validName = value => typeof value === "string" && value.trim() && value.length <= TALK_NAME_MAX;
+  const sections = new Map(entries(saved?.sections).filter(([id, name]) => /^topic-[\w-]+$/.test(id) && validName(name)));
+  const collapsed = new Set(Array.isArray(saved?.collapsed) ? saved.collapsed.filter(id =>
+    id === "pinned" || id === "recent" || sections.has(id)) : []);
+  return {
+    sections, collapsed,
+    membership: new Map(entries(saved?.membership).filter(([, id]) => sections.has(id))),
+    titles: new Map(entries(saved?.titles).filter(([, title]) => validName(title))),
+    draft: typeof saved?.draft?.talk === "string" && sections.has(saved.draft.section) ? saved.draft : null,
+  };
+}
 
-function drawTalks(rows, current) {
-  allTalks = rows || [];
+function saveTalkOrganization() {
+  if (!deskNow) return;
+  const { sections, collapsed, membership, titles, draft } = talkOrganization;
+  try {
+    localStorage.setItem(TALK_ORGANIZATION_KEY + deskNow, JSON.stringify({
+      sections: Object.fromEntries(sections), collapsed: [...collapsed],
+      membership: Object.fromEntries(membership), titles: Object.fromEntries(titles), draft,
+    }));
+  } catch { /* Storage is optional. */ }
+}
+
+function drawTalks(rows, current, newRequest) {
+  let created = null;
+  if (pendingTopic && pendingTopic.request === newRequest) {
+    created = { talk: current, section: pendingTopic.section };
+    pendingTopic = null;
+  }
+  const ids = new Set(rows.map(row => row.id));
+  const { membership, titles, draft } = talkOrganization;
+  let currentDraft = null;
+  let changed = false;
+  // Keep a draft across renderer reloads. Promote it when a saved row appears.
+  for (const assignment of [draft, created]) {
+    if (!assignment) continue;
+    if (ids.has(assignment.talk)) {
+      membership.set(assignment.talk, assignment.section);
+      changed = true;
+    } else if (assignment.talk === current) currentDraft = assignment;
+  }
+  talkOrganization.draft = currentDraft;
+  const pins = pinned();
+  let pinsChanged = false;
+  for (const row of allTalks) {
+    if (ids.has(row.id)) continue;
+    changed = membership.delete(row.id) || changed;
+    changed = titles.delete(row.id) || changed;
+    pinsChanged = pins.delete(row.id) || pinsChanged;
+  }
+  if (changed || draft !== currentDraft) saveTalkOrganization();
+  if (pinsChanged) setPinned(pins);
+  allTalks = rows;
   currentTalk = current;
   renderTalks();
 }
 
+function talkTitle(row) {
+  return talkOrganization.titles.get(row.id) || row.title || "";
+}
+
+function talkFocusKey(button) {
+  return button?.dataset.talkFocus;
+}
+
+function findTalkFocus(key) {
+  if (key) return $("side-talks").querySelector(`[data-talk-focus="${CSS.escape(key)}"]`);
+}
+
 function renderTalks() {
+  const focused = talkFocusKey(talkActionTrigger || document.activeElement);
+  closeTalkActions();
   const needle = $("find").value.trim().toLowerCase();
-  const keep = allTalks.filter((r) => !needle || (r.title || "").toLowerCase().includes(needle));
+  const { sections, membership } = talkOrganization;
+  const matchingSections = new Set([...sections].filter(([, name]) => name.toLowerCase().includes(needle)).map(([id]) => id));
   const pins = pinned();
-  const top = keep.filter((r) => pins.has(r.id));
-  const rest = keep.filter((r) => !pins.has(r.id));
-
-  $("group-pinned").hidden = !top.length;
-  $("pinned").replaceChildren(...top.map(r => talkRow(r, currentTalk, true)));
-
-  const list = $("talks");
-  if (!rest.length) {
-    list.innerHTML = needle ? '<li class="side__empty">没有匹配的会话</li>' : "";
-    $("pinned").fluidHover?.refresh();
-    list.fluidHover?.refresh();
-    return;
+  const groups = new Map([["pinned", []], ["recent", []], ...[...sections.keys()].map(id => [id, []])]);
+  for (const row of allTalks) {
+    const section = membership.get(row.id);
+    if (needle && !matchingSections.has(section) && ![talkTitle(row), row.title || ""].some(title => title.toLowerCase().includes(needle))) continue;
+    groups.get(pins.has(row.id) ? "pinned" : section || "recent").push(row);
   }
+  const top = groups.get("pinned");
+  const rest = groups.get("recent");
+  drawTalkGroup($("group-pinned"), $("pinned"), "pinned", "已置顶", top, !!needle, !!top.length);
+  drawTalkGroup($("group-recent"), $("talks"), "recent", "最近", rest, !!needle, !!rest.length || (!needle && !!sections.size));
+  const topics = document.createDocumentFragment();
+  for (const [id, name] of sections) {
+    const rows = groups.get(id);
+    if (needle && !matchingSections.has(id) && !rows.length) continue;
+    const group = document.createElement("div");
+    const list = document.createElement("ul");
+    group.className = "group";
+    group.dataset.topic = id;
+    list.id = id;
+    list.className = "talks";
+    drawTalkGroup(group, list, id, name, rows, !!needle, true);
+    topics.append(group);
+  }
+  $("topic-sections").replaceChildren(topics);
+  $("talk-search-empty").hidden = !needle || !!(top.length || rest.length || $("topic-sections").childElementCount);
+  findTalkFocus(focused)?.focus();
+}
+
+function drawTalkGroup(group, list, id, name, rows, searching, visible) {
+  group.hidden = !visible;
+  const topic = talkOrganization.sections.has(id);
+  const expanded = searching || !talkOrganization.collapsed.has(id);
+  const head = document.createElement("div");
+  head.className = "talk-group__head";
+  head.innerHTML = `<button type="button" class="talk-group__toggle" aria-controls="${list.id}">
+    <span class="talk-group__name"></span><svg class="talk-group__chevron icon" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
+    <span class="talk-group__dot" hidden></span></button>`;
+  const toggle = head.firstElementChild;
+  toggle.dataset.talkFocus = `toggle:${id}`;
+  toggle.setAttribute("aria-expanded", String(expanded));
+  if (searching) toggle.setAttribute("aria-disabled", "true");
+  toggle.querySelector(".talk-group__name").textContent = name;
+  const active = rows.some(row => row.id === currentTalk) || (topic && talkOrganization.draft?.section === id);
+  if (!expanded && active) {
+    toggle.querySelector(".talk-group__dot").hidden = false;
+    toggle.setAttribute("aria-description", "包含当前会话");
+  }
+  toggle.onclick = () => {
+    if (searching) return;
+    if (expanded) talkOrganization.collapsed.add(id);
+    else talkOrganization.collapsed.delete(id);
+    saveTalkOrganization();
+    renderTalks();
+  };
+  if (topic) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "talk-group__action";
+    add.setAttribute("aria-label", `在「${name}」新建会话`);
+    add.dataset.talkFocus = `new:${id}`;
+    add.innerHTML = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+    add.onclick = () => startTalk(id);
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "talk-group__action";
+    more.textContent = "…";
+    more.setAttribute("aria-label", "分区操作");
+    more.dataset.talkFocus = `more:${id}`;
+    setupTalkActions(more, () => [
+      ["重命名分区", () => editSection(id, more)],
+      ["删除分区", () => confirmDelete(`删除分区「${name}」？其中的会话将移到最近。`, () => deleteSection(id),
+        deleted => deleted ? $("new-section") : findTalkFocus(talkFocusKey(more)))],
+    ]);
+    head.append(add, more);
+  }
+  list.hidden = !expanded;
+  if (id === "recent") drawRecentTalks(list, rows);
+  else list.replaceChildren(...rows.map(row => talkRow(row, id === "pinned")));
+  if (topic && !rows.length) {
+    const empty = document.createElement("li");
+    empty.className = "side__empty";
+    empty.textContent = "暂无会话";
+    list.append(empty);
+  }
+  group.querySelector(".talk-group__head")?.remove();
+  group.prepend(head);
+  if (!list.parentNode) group.append(list);
+  list.fluidHover?.refresh();
+}
+
+function drawRecentTalks(list, talks) {
   const now = new Date();
   const today = sessionDay(now);
   now.setDate(now.getDate() - 1);
   const yesterday = sessionDay(now);
   const groups = new Map([["今天", []], ["昨天", []], ["更早", []]]);
-  for (const row of rest) {
+  for (const row of talks) {
     const day = String(row.when || "").split(" ")[0];
     groups.get(day === today ? "今天" : day === yesterday ? "昨天" : "更早").push(row);
   }
@@ -2893,11 +3054,9 @@ function renderTalks() {
     heading.className = "group__head";
     heading.textContent = label;
     fragment.append(heading);
-    for (const row of rows) fragment.append(talkRow(row, currentTalk));
+    for (const row of rows) fragment.append(talkRow(row));
   }
   list.replaceChildren(fragment);
-  $("pinned").fluidHover?.refresh();
-  list.fluidHover?.refresh();
 }
 
 function sessionDay(date) {
@@ -2909,15 +3068,15 @@ function shortWhen(when) {
   return day === sessionDay(new Date()) && hour ? hour : day || "";
 }
 
-function talkRow(row, current, isPinned = false) {
+function talkRow(row, isPinned = false) {
   const li = document.createElement("li");
   li.className = "talk";
 
-  li.setAttribute("aria-current", row.id === current ? "true" : "false");
+  li.setAttribute("aria-current", row.id === currentTalk ? "true" : "false");
   li.title = `${row.when} · ${row.count} 条`;
   const pinIcon = '<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3h4l-.5 4 2 2H4.5l2-2zM8 9v4"/></svg>';
   li.innerHTML = `<button type="button" class="talk__main">${isPinned ? pinIcon : ""}
-    <span class="talk__title">${esc(row.title)}</span></button><span class="talk__meta">${esc(shortWhen(row.when))}</span>
+    <span class="talk__title">${esc(talkTitle(row))}</span></button><span class="talk__meta">${esc(shortWhen(row.when))}</span>
     <button type="button" class="talk__x" aria-label="会话操作">…</button>`;
   const pin = () => {
     const pins = pinned();
@@ -2925,32 +3084,148 @@ function talkRow(row, current, isPinned = false) {
     setPinned(pins);
     renderTalks();
   };
-  li.querySelector(".talk__main").onclick = event => {
+  const open = li.querySelector(".talk__main");
+  open.dataset.talkFocus = `talk:${row.id}`;
+  open.onclick = event => {
     if (event.shiftKey) return pin();
+    pendingTopic = null;
     if (drawerMode) setSide(false, false);
     send({ op: "open", id: row.id });
   };
   const more = li.querySelector(".talk__x");
-  more.onclick = () => {
+  more.dataset.talkFocus = `talk-more:${row.id}`;
+  setupTalkActions(more, () => {
+    const section = talkOrganization.membership.get(row.id);
+    const options = [[isPinned ? "取消置顶" : "置顶", pin], ["重命名", () => renameTalk(row, more)]];
+    for (const [id, name] of talkOrganization.sections) {
+      if (id !== section) options.push([`移到「${name}」`, () => moveTalk(row.id, id)]);
+    }
+    if (section) options.push(["移出分区", () => moveTalk(row.id)]);
+    options.push(["移到新分区…", () => editSection(null, more, row.id)]);
+    options.push(["删除", () => confirmDelete(`删掉「${talkTitle(row)}」？`, () => send({ op: "delete", id: row.id }), more)]);
+    return options;
+  });
+  return li;
+}
+
+function closeTalkActions() {
+  const popup = $("talk-actions");
+  if (popup.matches(":popover-open")) popup.hidePopover();
+}
+
+$("talk-actions").addEventListener("beforetoggle", event => {
+  if (event.newState === "closed") {
+    talkActionTrigger?.setAttribute("aria-expanded", "false");
+    talkActionTrigger = null;
+  }
+});
+
+function setupTalkActions(trigger, options) {
+  trigger.setAttribute("aria-controls", "talk-actions");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.onclick = () => {
+    const wasOpen = talkActionTrigger === trigger;
     closeMenus();
+    if (wasOpen) return;
     const popup = $("talk-actions");
     popup.replaceChildren();
-    for (const [label, action] of [[isPinned ? "取消置顶" : "置顶", pin], ["删除", () => {
-      confirmDelete(`删掉「${row.title}」？`, () => send({ op: "delete", id: row.id }), more);
-    }]]) {
+    for (const [label, action] of options()) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
-      button.onclick = () => { popup.hidePopover(); action(); };
+      button.onclick = () => {
+        closeTalkActions();
+        trigger.focus();
+        action();
+      };
       popup.append(button);
     }
+    talkActionTrigger = trigger;
+    trigger.setAttribute("aria-expanded", "true");
     popup.showPopover();
-    const box = more.getBoundingClientRect();
+    const box = trigger.getBoundingClientRect();
     popup.style.left = Math.max(12, Math.min(innerWidth - popup.offsetWidth - 12, box.right - popup.offsetWidth)) + "px";
-    popup.style.top = (box.bottom + popup.offsetHeight + 12 > innerHeight ? box.top - popup.offsetHeight - 4 : box.bottom + 4) + "px";
+    const top = box.bottom + popup.offsetHeight + 16 > innerHeight ? box.top - popup.offsetHeight - 4 : box.bottom + 4;
+    popup.style.top = Math.max(12, Math.min(innerHeight - popup.offsetHeight - 12, top)) + "px";
     popup.firstElementChild.focus();
   };
-  return li;
+}
+
+function moveTalk(talk, section) {
+  const { membership } = talkOrganization;
+  if (section) membership.set(talk, section);
+  else membership.delete(talk);
+  saveTalkOrganization();
+  renderTalks();
+  if (document.activeElement === document.body) {
+    returnFocus(findTalkFocus(`toggle:${section || "recent"}`));
+  }
+}
+
+function editSection(id, trigger, talk) {
+  editTalkName({
+    title: id ? "重命名分区" : "新建分区", label: "分区名称",
+    value: talkOrganization.sections.get(id) || "",
+  }, trigger, name => {
+    const section = id || `topic-${crypto.randomUUID()}`;
+    talkOrganization.sections.set(section, name);
+    if (talk) moveTalk(talk, section);
+    else {
+      saveTalkOrganization();
+      renderTalks();
+    }
+  });
+}
+
+function deleteSection(id) {
+  const { sections, collapsed, membership } = talkOrganization;
+  if (pendingTopic?.section === id) pendingTopic = null;
+  if (talkOrganization.draft?.section === id) talkOrganization.draft = null;
+  sections.delete(id);
+  collapsed.delete(id);
+  for (const [talk, section] of membership) {
+    if (section === id) membership.delete(talk);
+  }
+  saveTalkOrganization();
+  renderTalks();
+}
+
+function renameTalk(row, trigger) {
+  editTalkName({
+    title: "重命名会话", label: "会话名称（留空恢复原名）", value: talkTitle(row), allowEmpty: true,
+  }, trigger, name => {
+    if (name && name !== row.title) talkOrganization.titles.set(row.id, name);
+    else talkOrganization.titles.delete(row.id);
+    saveTalkOrganization();
+    renderTalks();
+  });
+}
+
+function editTalkName({ title, label, value, allowEmpty = false }, trigger, action) {
+  closeMenus();
+  const dialog = $("talk-name");
+  const input = $("talk-name-input");
+  const form = input.form;
+  const save = form.querySelector('[value="save"]');
+  const valid = () => input.value.length <= TALK_NAME_MAX && (allowEmpty || !!input.value.trim());
+  const updateSave = () => { save.disabled = !valid(); };
+  const workspace = deskNow;
+  const focusKey = talkFocusKey(trigger);
+  $("talk-name-title").textContent = title;
+  form.querySelector("label").textContent = label;
+  input.value = value;
+  input.required = !allowEmpty;
+  input.oninput = updateSave;
+  updateSave();
+  form.onsubmit = event => { if (!valid()) event.preventDefault(); };
+  form.querySelector('[type="button"]').onclick = () => dialog.close();
+  dialog.returnValue = "";
+  dialog.showModal();
+  input.select();
+  dialog.addEventListener("close", () => {
+    if (dialog.returnValue === "save" && deskNow === workspace) action(input.value.trim());
+    returnFocus(findTalkFocus(focusKey) || trigger);
+  }, { once: true });
 }
 
 function confirmDelete(label, action, trigger = document.activeElement) {
@@ -2960,8 +3235,9 @@ function confirmDelete(label, action, trigger = document.activeElement) {
   dialog.returnValue = "";
   dialog.showModal();
   dialog.addEventListener("close", () => {
-    if (dialog.returnValue === "delete") action();
-    returnFocus(trigger);
+    const deleted = dialog.returnValue === "delete";
+    if (deleted) action();
+    returnFocus(typeof trigger === "function" ? trigger(deleted) : trigger);
   }, { once: true });
 }
 
@@ -3091,12 +3367,24 @@ new MutationObserver(watchNarrow).observe(document.body, { attributes: true, att
 $("side-toggle").onclick = () => setSide(document.body.dataset.side === "off", !drawerMode, true);
 $("scrim").onclick = () => { setSide(false); $("side-toggle").focus(); };
 
-$("new-talk").onclick = () => {
+function startTalk(section) {
+  pendingTopic = section ? { section, request: crypto.randomUUID() } : null;
+  if (section && talkOrganization.collapsed.delete(section)) {
+    saveTalkOrganization();
+    renderTalks();
+  }
   if (drawerMode) setSide(false, false);
   showShelf(false);
   showBiscuitPass(false);
-  send({ op: "new" });
-};
+  const target = pendingTopic;
+  if (!send(target ? { op: "new", request: target.request } : { op: "new" }, error => {
+    if (pendingTopic === target) pendingTopic = null;
+    sayOnce("off", "消息未送出：" + String(error).slice(0, 90));
+  }) && pendingTopic === target) pendingTopic = null;
+}
+
+$("new-talk").onclick = () => startTalk();
+$("new-section").onclick = () => editSection(null, $("new-section"));
 $("find").addEventListener("input", renderTalks);
 $("toggle-find").onclick = () => showTalkSearch($("side-find-wrap").hidden);
 $("find").onkeydown = event => {
@@ -3697,6 +3985,7 @@ document.addEventListener("mousedown", (e) => {
   }
 });
 function closeMenus() {
+  closeTalkActions();
   closeStatus();
   hidePalette();
   openModels(false);

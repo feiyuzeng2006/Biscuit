@@ -206,6 +206,8 @@ try {
     target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   }, text);
   await page.locator('#find-code').click();
+  // Resizing the sheet can move a result under a stationary pointer and select it.
+  await page.mouse.move(0, 0);
   await paste(search, trace);
   const pasted = page.getByRole('textbox', { name: '报错或问题描述' });
   await expect(pasted).toBeFocused();

@@ -294,10 +294,11 @@ class Server:
 
     # ---- 会话 ----
 
-    def push_sessions(self) -> None:
+    def push_sessions(self, *, new_request: str = "") -> None:
         """侧边栏那份列表 只出摘要，正文点开才读 """
         self.proto.send("sessions", rows=session_mod.listing(self.workspace, include_journals=False),
-                        current=self.agent.session_id)
+                        current=self.agent.session_id,
+                        **({"new_request": new_request} if new_request else {}))
 
     def push_paths(self, prefix: str) -> None:
         """`@` 补全的候选 跟终端那边是同一个 `mentions.complete()`
@@ -308,13 +309,13 @@ class Server:
         self.proto.send("paths", prefix=prefix,
                         rows=mentions_mod.complete(self.workspace, prefix))
 
-    def new_session(self) -> None:
+    def new_session(self, request: str = "") -> None:
         """开一段新对话 **旧的那份留在盘上**，这是它跟 /clear 的全部区别 """
         session_mod.save(self.workspace, self.agent, self.agent.session_id)
         self.agent.reset()
         self.agent.session_id = session_mod.new_id()
         self.proto.send("cleared")
-        self.push_sessions()
+        self.push_sessions(new_request=request)
         self.push_status()
 
     def delete_session(self, sid: str) -> None:
@@ -1051,7 +1052,11 @@ class Server:
         elif op == "sessions":
             self.push_sessions()
         elif op == "new":
-            self.inbox.put(("new", ""))
+            request = msg.get("request")
+            if isinstance(request, str) and request.strip():
+                self.inbox.put(("new_with_request", request[:80]))
+            else:
+                self.inbox.put(("new", ""))
         elif op == "open":
             self.inbox.put(("open", str(msg.get("id") or "")))
         elif op == "delete":
@@ -1151,6 +1156,8 @@ class Server:
                 # 换会话要在主线程做：它动 agent 的历史，跟跑一轮是同一份状态
                 if op == "new":
                     self.new_session()
+                elif op == "new_with_request":
+                    self.new_session(text)
                 elif op == "open":
                     self.open_session(text)
                 elif op == "delete":

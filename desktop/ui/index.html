@@ -81,6 +81,9 @@
     <button class="chip" id="toggle-find" type="button" aria-label="搜索会话" aria-expanded="false" aria-controls="side-find-wrap">
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
     </button>
+    <button class="chip" id="new-section" type="button" aria-label="新建分区" title="新建话题分区" aria-haspopup="dialog" disabled>
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>
+    </button>
   </div>
 
   <div class="side__find" id="side-find-wrap" hidden>
@@ -89,12 +92,13 @@
 
   <div class="side__scroll" id="side-talks">
     <div class="group" id="group-pinned" hidden>
-      <div class="group__head">已置顶</div>
       <ul class="talks" id="pinned" data-fluid="y" data-fluid-items=".talk"></ul>
     </div>
-    <div class="group">
+    <div id="topic-sections"></div>
+    <div class="group" id="group-recent" hidden>
       <ul class="talks" id="talks" data-fluid="y" data-fluid-items=".talk"></ul>
     </div>
+    <p class="side__empty" id="talk-search-empty" hidden>没有匹配的会话</p>
   </div>
 
   <div class="side__bottom">
@@ -213,6 +217,17 @@
   <form class="acts" method="dialog">
     <button class="btn" value="cancel" autofocus>取消</button>
     <button class="btn btn--danger" value="delete">删除</button>
+  </form>
+</dialog>
+<dialog id="talk-name" aria-labelledby="talk-name-title">
+  <h2 id="talk-name-title"></h2>
+  <form method="dialog">
+    <label for="talk-name-input"></label>
+    <input id="talk-name-input" type="text" maxlength="80" autocomplete="off" autofocus>
+    <div class="acts">
+      <button class="btn" type="button">取消</button>
+      <button class="btn" value="save">保存</button>
+    </div>
   </form>
 </dialog>
 
