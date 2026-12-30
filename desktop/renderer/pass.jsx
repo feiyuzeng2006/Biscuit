@@ -200,7 +200,7 @@ function PassAccount({ panel, activeModel, locked, refresh, activate }) {
   </section>;
 }
 
-export function BiscuitPass({ api, models, status, trusted, visible }) {
+export function BiscuitPass({ api, workspace, models, status, trusted, visible }) {
   const saved = models.filter(row => row.plan === 'biscuit-gateway');
   const [base, setBase] = useState(lastGateway);
   const [panel, setPanel] = useState(null);
@@ -334,14 +334,26 @@ export function BiscuitPass({ api, models, status, trusted, visible }) {
 
   function refresh() {
     return manage('正在读取订阅额度与模型…', async request => {
-      const reply = await request('gateway_models', { source });
+      let reply;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          reply = await request('gateway_models', { source });
+          break;
+        } catch (error) {
+          if (attempt < 2 && error.message === '上一次操作尚未结束，请稍后再试。') {
+            await new Promise(resolve => setTimeout(resolve, 250));
+            continue;
+          }
+          throw error;
+        }
+      }
       setPanel({ ...reply, source });
     });
   }
 
   useEffect(() => {
-    if (visible && trusted && source && !currentPanel && !checkout.current) void refresh();
-  }, [visible, trusted, source, checkoutStatus?.plan]);
+    if (visible && trusted && workspace && source && !currentPanel && !checkout.current) void refresh();
+  }, [visible, trusted, workspace, source, checkoutStatus?.plan]);
 
   function switchModel(model) {
     if (savedSource?.using && model === savedSource.model) return;

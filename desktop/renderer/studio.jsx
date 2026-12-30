@@ -201,7 +201,7 @@ function Studio({ api, workspace, status, visible, needDesk, panel, models, mode
       needDesk={needDesk} focusFile={setFocus} />}
     {connections && createPortal(<Connections api={api} workspace={workspace} status={status}
       models={models} trusted={modelsTrusted} view={connections.view}/>, connections.node)}
-    {createPortal(<BiscuitPass api={api} status={status} models={models} trusted={modelsTrusted}
+    {createPortal(<BiscuitPass api={api} workspace={workspace} status={status} models={models} trusted={modelsTrusted}
       visible={passVisible}/>, api.passHost)}
   </>;
 }

@@ -148,7 +148,7 @@ try {
   await expect(page.locator('.quiet-mark')).toBeVisible({timeout:13000});
   await expect(page.locator('#desk-path')).toHaveText('Biscuit');
   await page.locator('#open-pass').click();
-  await expect(page.locator('#pass-stage').getByRole('button', {name:'立即订阅', exact:true}).first()).toBeEnabled();
+  await expect(page.locator('#pass-stage').getByRole('button', {name:'立即订阅', exact:true}).first()).toBeEnabled({ timeout: 15000 });
   await page.keyboard.press('Escape');
   await expect(page.locator('#input')).toBeFocused();
   for (const [width,height] of [[1440,920],[800,560],[1100,730]]) {
