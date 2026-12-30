@@ -19,14 +19,16 @@ const result = path.join(desktop, 'test-results');
 const bin = path.join(tmp, 'bin');
 const env = { ...process.env, HOME: tmp, XDG_CONFIG_HOME: path.dirname(config), XDG_STATE_HOME: path.join(tmp, 'state'),
   XDG_DATA_HOME: path.join(tmp, 'data'), XDG_CACHE_HOME: path.join(tmp, 'cache'),
-  FEIYU_DISABLE_UPDATE_CHECK: '1', PATH: bin + path.delimiter + process.env.PATH,
+  FEIYU_DISABLE_UPDATE_CHECK: '1',
   FEIYU_BIN: path.join(desktop, 'build/backend', process.platform === 'win32' ? 'feiyu-backend.exe' : 'feiyu-backend'), SHELL: '/bin/sh' };
+if (process.platform !== 'win32') env.PATH = bin + path.delimiter + process.env.PATH;
 delete env.ELECTRON_RUN_AS_NODE;
 if (process.platform === 'win32') {
   env.USERPROFILE = tmp;
   env.APPDATA = path.join(tmp, 'AppData', 'Roaming');
   env.LOCALAPPDATA = path.join(tmp, 'AppData', 'Local');
   await fs.mkdir(env.APPDATA, { recursive: true });
+  await fs.mkdir(env.LOCALAPPDATA, { recursive: true });
 }
 for (const d of [workspace, config, result, bin]) await fs.mkdir(d, { recursive: true });
 for (const dir of ['feiyu', 'tests', 'desktop/electron', 'desktop/renderer', 'desktop/ui', 'desktop/tests']) {

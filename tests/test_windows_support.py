@@ -1,11 +1,12 @@
 """Windows shell integration: state survives calls in paths containing spaces."""
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from feiyu import tools
+from feiyu import codemap, tools
 
 
 class ShellPaths(unittest.TestCase):
@@ -29,3 +30,12 @@ class ShellPaths(unittest.TestCase):
                 self.assertEqual(Path(box.cwd).resolve(), (root / 'sub dir').resolve())
             finally:
                 box.shell_reset()
+
+    @unittest.skipUnless(os.name == 'nt', 'requires Windows and Git')
+    def test_codemap_reads_git_inventory_under_windows(self):
+        with tempfile.TemporaryDirectory(prefix='feiyu-git-map-') as directory:
+            root = Path(directory)
+            (root / 'sample.py').write_text('def use_model():\n    return 1\n', encoding='utf-8')
+            subprocess.run(['git', 'init', '-q', '-b', 'main'], cwd=root, check=True)
+            result = codemap.CodeMap(root).search('use_model', 10)
+            self.assertTrue(any(row.get('path') == 'sample.py' for row in result.get('rows', [])), result)

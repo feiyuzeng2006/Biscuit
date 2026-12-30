@@ -83,12 +83,23 @@ def _read_safe(path, limit, check=lambda: None):
 
 def _git(root, args, deadline):
     # Never execute a project command, hook, pager or external diff driver.
+    resolved = Path(root).resolve()
+    cmd = ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false',
+           '-c', 'core.hooksPath=' + os.devnull, '-c', 'core.untrackedCache=false']
+    if os.name == 'nt':
+        # Elevated Windows sessions (and CI runners) create directories owned by
+        # BUILTIN\Administrators, which Git rejects unless the exact repo root
+        # is marked safe. Project hooks and fsmonitor remain disabled above.
+        repo = next((p for p in (resolved, *resolved.parents) if (p / '.git').exists()), resolved)
+        cmd.extend(('-c', 'safe.directory=' + repo.as_posix()))
+    cmd.extend(('-C', str(resolved), *args))
+    kwargs = {'stdin': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL,
+              'timeout': max(.001, deadline - time.monotonic())}
+    if os.name == 'nt':
+        kwargs['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     with tempfile.TemporaryFile() as out:
-        done = subprocess.run(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false',
-                               '-c', 'core.hooksPath=/dev/null', '-c', 'core.untrackedCache=false', '-C', str(root), *args],
-                              stdout=out, stderr=subprocess.DEVNULL,
-                              timeout=max(.001, deadline - time.monotonic()))
-        if out.tell() > 8 * 1024 * 1024:
+        done = subprocess.run(cmd, stdout=out, **kwargs)
+        if os.fstat(out.fileno()).st_size > 8 * 1024 * 1024:
             raise ValueError('git inventory exceeds budget')
         out.seek(0)
         return done.returncode, out.read()
