@@ -132,7 +132,8 @@ export async function checkZoom(application, page) {
           previewClientWidth: preview.clientWidth, sheetWidth: document.querySelector('.sheet').clientWidth };
       });
       expect(geometry.scrollWidth).toBe(geometry.clientWidth);
-      expect(geometry.panel.right).toBeLessThanOrEqual(geometry.innerWidth);
+      // DOMRect coordinates can round slightly above the integer viewport at fractional DPI.
+      expect(geometry.panel.right).toBeLessThanOrEqual(geometry.innerWidth + 0.001);
       expect(geometry.preview.right).toBeLessThanOrEqual(geometry.panel.right - 9);
       expect(geometry.previewScrollWidth).toBeGreaterThan(geometry.previewClientWidth);
       expect(geometry.composer.right).toBeLessThan(geometry.preview.left);
