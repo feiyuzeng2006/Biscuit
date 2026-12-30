@@ -829,7 +829,7 @@ code, pre, kbd, .mono {
   color: var(--muted);
   font: 400 13.5px/1.5 var(--font-ui);
 }
-.footer-links { display: flex; gap: 16px; }
+.footer-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .footer-links a {
   color: var(--muted);
   text-decoration: none;
