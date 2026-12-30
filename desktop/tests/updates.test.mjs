@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createUpdateChecker, downloadPreference, releaseStatus, RELEASE_API } from '../electron/updates.mjs';
+import { createUpdateChecker, downloadPreference, manifestStatus, MIRROR_MANIFEST, releaseStatus, RELEASE_API } from '../electron/updates.mjs';
 import { releaseFixture } from './update-fixture.mjs';
 
 test('compare stable versions numerically, including major/minor boundaries', () => {
@@ -39,7 +39,7 @@ test('only complete, uploaded packages for this platform trigger a notice', () =
 test('checks official metadata and queues configured HTTPS mirrors in order before GitHub', async () => {
   const fixture = releaseFixture();
   fixture.assets[0].mirror_download_url = 'https://untrusted.example/malware.exe';
-  const check = createUpdateChecker({ current: '0.87.2', platform: 'win32', arch: 'x64',
+  const check = createUpdateChecker({ current: '0.87.2', platform: 'win32', arch: 'x64', manifestUrl: null,
     mirrors: 'https://mirror.example/download/, http://insecure.example https://mirror2.example/releases https://user@private.example',
     request: async url => {
       assert.equal(url, RELEASE_API);
@@ -88,7 +88,7 @@ test('downloads the matching release asset for each installation format', () => 
 
 test('checks deduplicate requests, cache automatic results, and allow manual refresh', async () => {
   let clock = 0, calls = 0;
-  const check = createUpdateChecker({ current: '0.87.2', platform: 'linux', arch: 'x64', now: () => clock,
+  const check = createUpdateChecker({ current: '0.87.2', platform: 'linux', arch: 'x64', now: () => clock, manifestUrl: null,
     request: async (url, options) => {
       calls++;
       assert.equal(url, RELEASE_API);
@@ -112,10 +112,56 @@ test('HTTP, offline, timeout, invalid JSON and synchronous failures are retryabl
     () => ({ ok: true, json: async () => { throw new Error('invalid JSON'); } }),
     () => { throw new Error('synchronous failure'); }]) {
     let calls = 0, clock = 0;
-    const check = createUpdateChecker({ current: '0.87.2', platform: 'win32', arch: 'x64', now: () => clock,
+    const check = createUpdateChecker({ current: '0.87.2', platform: 'win32', arch: 'x64', now: () => clock, manifestUrl: null,
       request: () => ++calls === 1 ? fail() : { ok: true, json: async () => releaseFixture() } });
     assert.equal((await check()).status, 'error');
     clock = 29_000; assert.equal((await check()).status, 'error'); assert.equal(calls, 1);
     clock = 30_000; assert.equal((await check()).status, 'available'); assert.equal(calls, 2);
   }
+});
+
+test('prefers dl.feiyuz123.com manifest for fast direct updates and falls back to GitHub Releases', async () => {
+  const hash = 'a'.repeat(64);
+  const manifest = {
+    version: '0.97.0',
+    assets: [
+      { filename: 'Biscuit.Setup.0.97.0.exe', size: 1234, sha256: hash },
+      { filename: 'Biscuit-0.97.0.AppImage', size: 2345, sha256: hash },
+      { filename: 'feiyu-desktop_0.97.0_amd64.deb', size: 3456, sha256: hash },
+    ],
+  };
+  const seen = [];
+  const check = createUpdateChecker({
+    current: '0.96.0', platform: 'win32', arch: 'x64',
+    request: async (url, options) => {
+      seen.push(url);
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+      return { ok: true, json: async () => manifest };
+    },
+  });
+  const direct = await check();
+  assert.deepEqual(seen, [MIRROR_MANIFEST]);
+  assert.equal(direct.status, 'available');
+  assert.equal(direct.latest, '0.97.0');
+  assert.equal(direct.digest, `sha256:${hash}`);
+  assert.deepEqual(direct.downloadUrls, [
+    'https://dl.feiyuz123.com/v0.97.0/Biscuit.Setup.0.97.0.exe',
+    'https://github.com/feiyuzeng2006/Biscuit/releases/download/desktop-v0.97.0/Biscuit.Setup.0.97.0.exe',
+  ]);
+  assert.throws(() => manifestStatus('0.96.0', { version: 'bad', assets: [] }, 'linux', 'x64'));
+  assert.equal(manifestStatus('0.97.0', manifest, 'linux', 'x64').status, 'current');
+
+  const fallbackSeen = [];
+  const fallback = createUpdateChecker({
+    current: '0.87.2', platform: 'linux', arch: 'x64',
+    request: async url => {
+      fallbackSeen.push(url);
+      if (url === MIRROR_MANIFEST) throw new Error('mirror unreachable');
+      return { ok: true, json: async () => releaseFixture() };
+    },
+  });
+  const result = await fallback();
+  assert.deepEqual(fallbackSeen, [MIRROR_MANIFEST, RELEASE_API]);
+  assert.equal(result.status, 'available');
 });
