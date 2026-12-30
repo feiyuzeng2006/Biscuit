@@ -8,7 +8,7 @@ import { checkAccessibility } from './a11y.mjs';
 import { dialogueFixture } from './dialogue-fixture.mjs';
 import { resize } from './stargaze-ui.mjs';
 
-const desktop = fileURLToPath(new URL('../', import.meta.url));
+const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'biscuit-sidebar-')));
 const workspace = path.join(root, 'workspace');
 const other = path.join(root, 'other');
@@ -18,6 +18,7 @@ const packaged = process.env.FEIYU_TEST_EXECUTABLE;
 const env = { ...process.env, HOME: root, XDG_CONFIG_HOME: path.dirname(config),
   XDG_STATE_HOME: path.join(root, 'state'), XDG_DATA_HOME: path.join(root, 'data'),
   XDG_CACHE_HOME: path.join(root, 'cache'), FEIYU_DISABLE_UPDATE_CHECK: '1',
+  NO_PROXY: '127.0.0.1,localhost,::1', no_proxy: '127.0.0.1,localhost,::1',
   FEIYU_BIN: path.join(desktop, 'build/backend', process.platform === 'win32' ? 'feiyu-backend.exe' : 'feiyu-backend') };
 delete env.ELECTRON_RUN_AS_NODE;
 if (process.platform === 'win32') {
@@ -25,6 +26,7 @@ if (process.platform === 'win32') {
   env.APPDATA = path.join(root, 'AppData', 'Roaming');
   env.LOCALAPPDATA = path.join(root, 'AppData', 'Local');
   await fs.mkdir(env.APPDATA, { recursive: true });
+  await fs.mkdir(env.LOCALAPPDATA, { recursive: true });
 }
 for (const dir of [workspace, other, results, config]) await fs.mkdir(dir, { recursive: true });
 const fixture = await dialogueFixture();
