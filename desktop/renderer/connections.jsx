@@ -202,6 +202,13 @@ const passTiers = [
   { plan_key: 'max', price_usd: 15, cny: 99, limit_usd: 11, days: 30 },
 ];
 const tierTitle = key => key[0].toUpperCase() + key.slice(1);
+function planPriceLabel(plan) {
+  if (Number.isFinite(plan?.usd_cents)) return '$' + (plan.usd_cents / 100).toFixed(2);
+  if (Number.isFinite(plan?.price_usd)) return '$' + plan.price_usd.toFixed(2);
+  const fallback = passTiers.find(row => row.plan_key === plan?.plan_key);
+  if (fallback) return '$' + fallback.price_usd.toFixed(2);
+  return plan?.cny != null ? '¥' + plan.cny : '';
+}
 
 function PassReveal({ pass, dismiss, start }) {
   const dialog = useRef(null);
@@ -209,7 +216,7 @@ function PassReveal({ pass, dismiss, start }) {
   const [copied, setCopied] = useState('');
   const [flipped, setFlipped] = useState(false);
   const tier = passTiers.find(row => row.plan_key === pass.plan_key);
-  const amount = '$' + pass.limit_usd.toFixed(2);
+  const amount = '$' + Number(pass.limit_usd ?? tier?.limit_usd ?? 0).toFixed(2);
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
 
   function flip() {
@@ -235,7 +242,7 @@ function PassReveal({ pass, dismiss, start }) {
           </span>
           <span className="pass-card__balance">
             <span>{amount}</span>
-            {tier && <span>${(pass.usd_cents ? pass.usd_cents / 100 : tier.price_usd).toFixed(2)} · {pass.days ?? tier.days}d</span>}
+            {tier && <span>{planPriceLabel(pass)} · {pass.days ?? tier.days}d</span>}
           </span>
           <span className="pass-card__models">DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok</span>
         </span>
@@ -384,7 +391,7 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
       <div className="pass-checkout__tiers" role="group" aria-label="Biscuit Pass 套餐">
         {tiers.map(plan => <button type="button" key={plan.plan_key} aria-pressed={tier === plan.plan_key}
           disabled={locked || !!checkoutStatus || (checkoutEnabled && !plan.checkout_available)}
-          onClick={() => setTier(plan.plan_key)}>{tierTitle(plan.plan_key)} ${(plan.usd_cents ? plan.usd_cents / 100 : plan.price_usd).toFixed(2)}</button>)}
+          onClick={() => setTier(plan.plan_key)}>{tierTitle(plan.plan_key)} {planPriceLabel(plan)}</button>)}
       </div>
       {checkoutStatus ? <div className="pass-checkout__waiting">
         <span role="status">{checkoutStatus}</span>
