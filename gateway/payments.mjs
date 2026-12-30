@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 const plans = [
   { plan_key: 'starter', plan_name: '轻量档 · Starter', cny_fen: 1900, usd_cents: 290, limit_usd: 2, days: 30 },
   { plan_key: 'pro', plan_name: '主力档 · Pro', cny_fen: 4900, usd_cents: 740, limit_usd: 5.30, days: 30 },
-  { plan_key: 'max', plan_name: '重度档 · Max', cny_fen: 9900, usd_cents: 1490, limit_usd: 11, days: 30 },
+  { plan_key: 'max', plan_name: '重度档 · Max', cny_fen: 9900, usd_cents: 1500, limit_usd: 11, days: 30 },
 ];
 const orderId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const externalId = /^[A-Za-z0-9_-]{1,128}$/;

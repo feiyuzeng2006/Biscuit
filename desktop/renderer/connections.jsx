@@ -197,9 +197,9 @@ const usd = new Intl.NumberFormat('zh-CN', {
 });
 const quotaStatus = { active: '有效', expired: '已到期', revoked: '已吊销', exhausted: '额度已用完' };
 const passTiers = [
-  { plan_key: 'starter', cny: 19, limit_usd: 2, days: 30 },
-  { plan_key: 'pro', cny: 49, limit_usd: 5.3, days: 30 },
-  { plan_key: 'max', cny: 99, limit_usd: 11, days: 30 },
+  { plan_key: 'starter', price_usd: 2.9, cny: 19, limit_usd: 2, days: 30 },
+  { plan_key: 'pro', price_usd: 7.4, cny: 49, limit_usd: 5.3, days: 30 },
+  { plan_key: 'max', price_usd: 15, cny: 99, limit_usd: 11, days: 30 },
 ];
 const tierTitle = key => key[0].toUpperCase() + key.slice(1);
 
@@ -235,7 +235,7 @@ function PassReveal({ pass, dismiss, start }) {
           </span>
           <span className="pass-card__balance">
             <span>{amount}</span>
-            {tier && <span>¥{pass.cny ?? tier.cny} · {pass.days ?? tier.days}d</span>}
+            {tier && <span>${(pass.usd_cents ? pass.usd_cents / 100 : tier.price_usd).toFixed(2)} · {pass.days ?? tier.days}d</span>}
           </span>
           <span className="pass-card__models">DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok</span>
         </span>
@@ -384,7 +384,7 @@ function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
       <div className="pass-checkout__tiers" role="group" aria-label="Biscuit Pass 套餐">
         {tiers.map(plan => <button type="button" key={plan.plan_key} aria-pressed={tier === plan.plan_key}
           disabled={locked || !!checkoutStatus || (checkoutEnabled && !plan.checkout_available)}
-          onClick={() => setTier(plan.plan_key)}>{tierTitle(plan.plan_key)} ¥{plan.cny}</button>)}
+          onClick={() => setTier(plan.plan_key)}>{tierTitle(plan.plan_key)} ${(plan.usd_cents ? plan.usd_cents / 100 : plan.price_usd).toFixed(2)}</button>)}
       </div>
       {checkoutStatus ? <div className="pass-checkout__waiting">
         <span role="status">{checkoutStatus}</span>

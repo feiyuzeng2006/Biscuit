@@ -10,9 +10,9 @@
   let activePlanKey = "pro";
 
   const PLANS = {
-    starter: { tier: "Starter", title: "轻量档 · Starter（¥19 / 30 天）费用构成", cny: 19, usd: 2 },
-    pro:     { tier: "Pro",     title: "主力档 · Pro（¥49 / 30 天）费用构成",     cny: 49, usd: 5.3 },
-    max:     { tier: "Max",     title: "重度档 · Max（¥99 / 30 天）费用构成",     cny: 99, usd: 11 },
+    starter: { tier: "Starter", title: "轻量档 · Starter（$2.90 / 30 天）费用构成", priceUsd: 2.9, usd: 2 },
+    pro:     { tier: "Pro",     title: "主力档 · Pro（$7.40 / 30 天）费用构成",     priceUsd: 7.4, usd: 5.3 },
+    max:     { tier: "Max",     title: "重度档 · Max（$15.00 / 30 天）费用构成",    priceUsd: 15,  usd: 11 },
   };
 
   // Critically damped spring (same math as Feiyu Z's blog)
@@ -254,12 +254,13 @@
       });
       document.getElementById("p-tier").textContent = plan.tier;
       document.getElementById("p-quota").textContent = `$${plan.usd.toFixed(2)}`;
-      document.getElementById("p-sub").textContent = `¥${plan.cny} · 30d`;
+      document.getElementById("p-sub").textContent = `$${plan.priceUsd.toFixed(2)} · 30d`;
 
-      const upstreamFen = Math.round(plan.usd * usdCny * 100);
-      const upstreamCny = upstreamFen / 100;
-      const serviceCny = Math.max(0, plan.cny * 100 - upstreamFen) / 100;
-      const upstreamPct = Math.min(99, (upstreamCny / plan.cny) * 100);
+      const priceCny = plan.priceUsd * usdCny;
+      const upstreamCny = plan.usd * usdCny;
+      const serviceUsd = Math.max(0, plan.priceUsd - plan.usd);
+      const serviceCny = serviceUsd * usdCny;
+      const upstreamPct = Math.min(99, (plan.usd / plan.priceUsd) * 100);
       const servicePct = Math.max(1, 100 - upstreamPct);
       const rateEl = document.getElementById("ledger-rate");
       if (rateEl) {
@@ -273,8 +274,9 @@
       document.getElementById("ledger-upstream").textContent =
         `$${plan.usd.toFixed(2)} ≈ ¥${upstreamCny.toFixed(2)}（${upstreamPct.toFixed(1)}%）`;
       document.getElementById("ledger-service").textContent =
-        `¥${serviceCny.toFixed(2)}（${servicePct.toFixed(1)}%）`;
-      document.getElementById("ledger-unit").textContent = `¥${(plan.cny / plan.usd).toFixed(2)} / USD`;
+        `$${serviceUsd.toFixed(2)} ≈ ¥${serviceCny.toFixed(2)}（${servicePct.toFixed(1)}%）`;
+      document.getElementById("ledger-unit").textContent =
+        `$${plan.priceUsd.toFixed(2)} ≈ ¥${priceCny.toFixed(2)}（支持支付宝）`;
       if (animateCard) replayCard();
       updateBuy();
     }
@@ -327,7 +329,7 @@
       card.removeAttribute("style");
       card.querySelector(".pass-tier").textContent = plan.tier;
       card.querySelector(".pass-quota").textContent = "$" + amount.toFixed(2);
-      card.querySelector(".pass-sub").textContent = `¥${plan.cny} · 30d`;
+      card.querySelector(".pass-sub").textContent = `$${plan.priceUsd.toFixed(2)} · 30d`;
       const turn = card.querySelector(".card-flipper");
       const finish = () => revealCard.classList.remove("is-entering");
       const flip = () => {

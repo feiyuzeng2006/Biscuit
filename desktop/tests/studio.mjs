@@ -335,7 +335,7 @@ try {
   await app.evaluate(({ shell }) => {
     shell.openExternal = async url => { globalThis.openedPaymentUrl = url; };
   });
-  await page.getByRole('button', {name:'Max ¥99', exact:true}).click();
+  await page.getByRole('button', {name:'Max $15.00', exact:true}).click();
   await page.getByRole('button', {name:'立即订阅', exact:true}).click();
   await expect(page.getByRole('status').filter({hasText:'等待付款确认…'})).toBeVisible();
   await expect.poll(() => app.evaluate(() => globalThis.openedPaymentUrl)).toBe(checkoutUrl);
@@ -345,7 +345,7 @@ try {
   await expect(passReveal).toBeVisible({ timeout:12_000 });
   expect(claimCount).toBe(2);
   const passCard = passReveal.getByRole('button', {name:/Biscuit Pass.*Max.*11.00/i});
-  await expect(passCard).toContainText('¥99 · 30d');
+  await expect(passCard).toContainText('$15.00 · 30d');
   await expect(passCard.locator('.pass-card__turn')).not.toHaveClass(/is-entering/);
   await shot('biscuit-pass-reveal');
   await passCard.click();

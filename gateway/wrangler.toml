@@ -7,6 +7,9 @@ routes = [{ pattern = "api.feiyuz123.com", custom_domain = true }]
 [vars]
 ALLOWED_MODELS = "deepseek/*,moonshotai/*,moonshot/*,z-ai/*,zhipu/*,qwen/*,minimax/*,x-ai/*"
 CORS_ORIGIN = "https://biscuit.feiyuz123.com,https://pass.feiyuz123.com"
+CREEM_PRODUCT_STARTER = "prod_3ksLOZMDLCTw2F9eaec2yI"
+CREEM_PRODUCT_PRO = "prod_4ox6i6er3XcP5Eio5fbKX9"
+CREEM_PRODUCT_MAX = "prod_69dEMGLKx3vTzqtdhmpbqq"
 
 [[d1_databases]]
 binding = "DB"
