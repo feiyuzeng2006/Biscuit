@@ -392,6 +392,7 @@ class AccountTests(unittest.TestCase):
             dict(status="claimed", token=token, plan_key="pro", plan=plan["plan_name"],
                  limit_usd=5.3, expires_at=expires),
             {"status": "claimed", "token": None},
+            {"status": "claimed", "token": "biscuit_" + "c" * 64},
         ])
         calls = []
 
@@ -486,6 +487,12 @@ class AccountTests(unittest.TestCase):
                                  [None, None, None, None, f"Bearer {token}", f"Bearer {token}", None])
                 self.assertEqual(calls[1][2], {"plan_key": "pro"})
                 self.assertEqual(calls[2][2], credentials)
+                with patch.object(subscriptions, "atomic_json", side_effect=PermissionError):
+                    unsaved = checkout("gateway_order_claim", **credentials)
+                self.assertEqual(unsaved["status"], "claimed")
+                self.assertEqual(unsaved["token"], "biscuit_" + "c" * 64)
+                self.assertIn("复制备份兑换码", unsaved["activation_error"])
+                self.assertNotIn("active", unsaved)
                 agent.backend.client.close()
             finally:
                 http.shutdown()

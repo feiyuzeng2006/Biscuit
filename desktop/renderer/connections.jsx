@@ -10,7 +10,6 @@ const actions = {
   login: '请在系统浏览器完成登录…', catalog: '正在读取可用模型…', logout: '正在退出…',
   activate: '正在切换…', select: '正在切换…', save: '正在保存…', list: '正在读取本机配置…', remove: '正在移除…',
   plan_models: '正在读取支持工具调用的模型…',
-  gateway_models: '正在读取网关目录和额度…', gateway_activate: '正在启用模型…',
 };
 const openExternal = (api, url) => api.invoke('open_url', { url });
 const usage = 'https://chatgpt.com/settings/usage';
@@ -102,7 +101,7 @@ function Accounts({ data, api, run, locked, status, confirmId, confirm }) {
 }
 
 const sources = [
-  ['gateway', 'Biscuit 订阅'], ['plans', '国内编程套餐'],
+  ['plans', '国内编程套餐'],
   ['chatgpt', 'ChatGPT 账户'], ['custom', '自定义 API'],
 ];
 
@@ -185,413 +184,6 @@ function SourceSwitcher({ selected, onChange }) {
   </div>;
 }
 
-const gatewayPreference = 'biscuit-gateway-url';
-const pendingGatewayOrder = 'biscuit-gateway-pending-order';
-const defaultGateway = 'https://api.feiyuz123.com/v1';
-const passSiteUrl = 'https://biscuit.feiyuz123.com/pass';
-function lastGateway() {
-  try { return localStorage.getItem(gatewayPreference) || defaultGateway; } catch { return defaultGateway; }
-}
-
-const usd = new Intl.NumberFormat('zh-CN', {
-  style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', maximumFractionDigits: 9,
-});
-const quotaStatus = { active: '有效', expired: '已到期', revoked: '已吊销', exhausted: '额度已用完' };
-const passTiers = [
-  { plan_key: 'starter', price_usd: 2.9, cny: 19, limit_usd: 2, days: 30 },
-  { plan_key: 'pro', price_usd: 7.4, cny: 49, limit_usd: 5.3, days: 30 },
-  { plan_key: 'max', price_usd: 15, cny: 99, limit_usd: 11, days: 30 },
-];
-const terminalClaimErrors = new Set([
-  '没有找到付款订单，或领取凭据无效。', '订单领取凭据格式不正确。', 'Biscuit 网关返回的领取状态不正确。',
-]);
-
-function validatePendingOrder(data) {
-  if (!data || typeof data !== 'object') return;
-  const { base_url, order_id, claim_secret, plan_key, provider, checkout_url, expires_at } = data;
-  const expires = typeof expires_at === 'string' ? Date.parse(expires_at) : NaN;
-  if (!passTiers.some(plan => plan.plan_key === plan_key) ||
-      typeof order_id !== 'string' || order_id.length !== 36 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(order_id) ||
-      typeof claim_secret !== 'string' || claim_secret.length !== 64 || !/^[a-f0-9]{64}$/.test(claim_secret) ||
-      !Number.isFinite(expires) || expires <= Date.now() ||
-      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(expires_at) ||
-      typeof base_url !== 'string' || base_url.length > 2048 || /[\s\\?#\x00-\x1f\x7f]/.test(base_url) ||
-      typeof checkout_url !== 'string' || checkout_url.length > 8192 || /[\s\\\x00-\x1f\x7f]/.test(checkout_url)) return;
-  const decodedCheckout = decodeURIComponent(checkout_url).toLowerCase();
-  if (base_url.toLowerCase().includes(claim_secret) || /biscuit_[a-f0-9]{64}/i.test(base_url) ||
-      decodedCheckout.includes(claim_secret) || decodedCheckout.includes('claim_secret') || /biscuit_[a-f0-9]{64}/.test(decodedCheckout)) return;
-  const hosts = provider === 'afdian' ? ['afdian.com'] :
-    provider === 'creem' ? ['creem.io', 'www.creem.io', 'checkout.creem.io'] : [];
-  if (!hosts.includes(/^https:\/\/([^/?#]+)/.exec(checkout_url)?.[1])) return;
-  const base = new URL(base_url);
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
-  const validHost = base.hostname.startsWith('[') || (base.hostname.length <= 253 &&
-    base.hostname.replace(/\.$/, '').split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)));
-  if ((base.protocol !== 'https:' && !(base.protocol === 'http:' && loopback)) || base.port === '0' ||
-      !validHost ||
-      !/^(?:\/[A-Za-z0-9_~-]+)*\/v1$/.test(base.pathname) ||
-      !/^https?:\/\/(?:\[[a-f0-9:]+\]|[a-z0-9.-]+)(?::\d+)?(?:\/[A-Za-z0-9_~-]+)*\/v1$/i.test(base_url)) return;
-  return { base_url, order_id, claim_secret, plan_key, provider, checkout_url, expires_at };
-}
-
-function clearPendingOrder(raw) {
-  try {
-    if (typeof raw === 'string' && localStorage.getItem(pendingGatewayOrder) === raw) localStorage.removeItem(pendingGatewayOrder);
-  } catch { /* Storage may be unavailable. */ }
-}
-
-function readPendingOrder() {
-  let raw;
-  try {
-    raw = localStorage.getItem(pendingGatewayOrder);
-    if (raw === null) return;
-    const data = JSON.parse(raw);
-    const order = validatePendingOrder(data);
-    if (order && Object.keys(data).length === Object.keys(order).length) return { order, raw };
-  } catch { /* Remove malformed data below. */ }
-  clearPendingOrder(raw);
-}
-
-// The backend can finish a claim after Settings closes. Keep its one-time reply
-// in renderer memory until the next Gateway mount can display it.
-const gatewayClaims = new WeakMap();
-function claimGatewayOrder(api, pending) {
-  const previous = gatewayClaims.get(api);
-  if (previous?.order === pending.order) return previous.promise;
-  const { base_url, order_id, claim_secret } = pending.order;
-  const claim = { order: pending.order, raw: pending.raw };
-  claim.promise = api.request('subscription', { action: 'gateway_order_claim', base_url, order_id, claim_secret })
-    .catch(() => null).then(result => {
-      if (gatewayClaims.get(api) === claim) {
-        if (result?.status === 'claimed' || result?.status === 'expired' || terminalClaimErrors.has(result?.error)) {
-          clearPendingOrder(claim.raw);
-          claim.complete = true;
-        } else gatewayClaims.delete(api);
-      }
-      return result;
-    });
-  gatewayClaims.set(api, claim);
-  return claim.promise;
-}
-const tierTitle = key => key[0].toUpperCase() + key.slice(1);
-function planPriceLabel(plan) {
-  if (Number.isFinite(plan?.usd_cents)) return '$' + (plan.usd_cents / 100).toFixed(2);
-  if (Number.isFinite(plan?.price_usd)) return '$' + plan.price_usd.toFixed(2);
-  const fallback = passTiers.find(row => row.plan_key === plan?.plan_key);
-  if (fallback) return '$' + fallback.price_usd.toFixed(2);
-  return plan?.cny != null ? '¥' + plan.cny : '';
-}
-
-function PassReveal({ pass, dismiss, start }) {
-  const dialog = useRef(null);
-  const flipper = useRef(null);
-  const [copied, setCopied] = useState('');
-  const [flipped, setFlipped] = useState(false);
-  const tier = passTiers.find(row => row.plan_key === pass.plan_key);
-  const amount = '$' + Number(pass.limit_usd ?? tier?.limit_usd ?? 0).toFixed(2);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
-
-  function flip() {
-    // Release the entrance animation before the transition, even on an early first click.
-    flipper.current.classList.remove('is-entering');
-    void flipper.current.offsetWidth;
-    setFlipped(value => !value);
-  }
-
-  return <dialog ref={dialog} className="pass-reveal" aria-label="Biscuit Pass 已领取"
-    onClose={dismiss} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}>
-    <button type="button" className="pass-card" data-tier={tier?.plan_key ?? 'starter'}
-      aria-description="点击翻转卡片" aria-pressed={flipped} onClick={flip}>
-      <span ref={flipper} className="pass-card__turn is-entering" data-flipped={flipped}
-        onAnimationEnd={event => {
-          if (event.animationName === 'pass-card-reveal') flipper.current.classList.remove('is-entering');
-        }}>
-        <span className="pass-card__face">
-          <span className="pass-card__dog pass-card__watermark"/>
-          <span className="pass-card__head">
-            <span className="pass-card__brand"><span className="pass-card__dog"/>Biscuit Pass</span>
-            <span className="pass-card__tier">{tier?.plan_key.toUpperCase() ?? 'PASS'}</span>
-          </span>
-          <span className="pass-card__balance">
-            <span>{amount}</span>
-            {tier && <span>{planPriceLabel(pass)} · {pass.days ?? tier.days}d</span>}
-          </span>
-          <span className="pass-card__models">DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok</span>
-        </span>
-        <span className="pass-card__face pass-card__back"><span className="pass-card__dog"/></span>
-      </span>
-    </button>
-    <div className="pass-reveal__actions">
-      <button type="button" className="act" onClick={async () => {
-        try { await navigator.clipboard.writeText(pass.token); setCopied('已复制'); }
-        catch { setCopied('复制失败，请重试'); }
-      }}>{copied || '复制备份兑换码'}</button>
-      <button type="button" className="primary" onClick={start}>开始使用</button>
-    </div>
-  </dialog>;
-}
-
-function Gateway({ api, models, run, locked, trusted, close, onProblem }) {
-  const saved = models.filter(row => row.plan === 'biscuit-gateway');
-  const [base, setBase] = useState(lastGateway);
-  const [source, setSource] = useState(null);
-  const token = useRef(null);
-  const [activated, setActivated] = useState(false);
-  const [reply, setReply] = useState(null);
-  const [filter, setFilter] = useState('');
-  const [offer, setOffer] = useState(null);
-  const [tier, setTier] = useState('pro');
-  const [checkoutStatus, setCheckoutStatus] = useState('');
-  const [checkoutUrl, setCheckoutUrl] = useState('');
-  const [reveal, setReveal] = useState(null);
-  const checkout = useRef(null);
-  const savedSource = source === null
-    ? saved.find(row => row.base_url === base && row.using) || saved.find(row => row.base_url === base)
-      || saved.find(row => row.using) || saved[0] || null
-    : saved.find(row => row.name === source);
-  const fields = () => savedSource ? { source: savedSource.name } : { base_url: base.trim(), key: token.current.value.trim() };
-  function clear() { setReply(null); setActivated(false); setFilter(''); }
-  const quota = reply?.quota;
-  const query = filter.trim().toLowerCase();
-  const visibleModels = reply?.models?.length
-    ? (query ? reply.models.filter(m => m.id.toLowerCase().includes(query) || m.label.toLowerCase().includes(query)) : reply.models)
-    : [];
-  const checkoutBase = (savedSource?.base_url || base).trim();
-  const offerCurrent = offer?.input === checkoutBase ? offer : null;
-  const checkoutEnabled = offerCurrent?.checkout_enabled;
-  const tiers = offerCurrent?.plans || passTiers;
-
-  useEffect(() => {
-    if (!trusted || !checkoutBase) return;
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      api.request('subscription', { action: 'gateway_plans', base_url: checkoutBase }, controller.signal)
-        .then(result => {
-          if (controller.signal.aborted) return;
-          setOffer(result.error ? { input: checkoutBase } : { ...result, input: checkoutBase });
-          if (result.checkout_enabled && !checkout.current) {
-            setTier(current => result.plans.find(plan => plan.plan_key === current && plan.checkout_available)?.plan_key ??
-              result.plans.find(plan => plan.checkout_available)?.plan_key ?? current);
-          }
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) setOffer({ input: checkoutBase });
-        });
-    }, 250);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [api, checkoutBase, trusted]);
-
-  function suspendCheckout() {
-    const task = checkout.current;
-    if (!task) return;
-    checkout.current = null;
-    clearTimeout(task.timer);
-    clearTimeout(task.expiryTimer);
-    task.controller.abort();
-    return task;
-  }
-
-  function finishCheckout(problem) {
-    const task = suspendCheckout();
-    clearPendingOrder(task?.raw);
-    if (task?.order && gatewayClaims.get(api)?.order === task.order) gatewayClaims.delete(api);
-    setCheckoutStatus('');
-    setCheckoutUrl('');
-    if (problem) onProblem(problem);
-  }
-
-  function pollOrder(task, message) {
-    const { controller, order } = task;
-    const expires = Date.parse(order.expires_at);
-    const expire = () => finishCheckout('付款订单已过期，请重新发起订阅。');
-    setCheckoutUrl(order.checkout_url);
-    setCheckoutStatus(message);
-    function scheduleExpiry() {
-      const remaining = expires - Date.now();
-      if (remaining <= 0) return expire();
-      task.expiryTimer = setTimeout(scheduleExpiry, Math.min(2_147_483_647, remaining));
-    }
-    async function poll() {
-      if (controller.signal.aborted) return;
-      const result = await claimGatewayOrder(api, task);
-      if (controller.signal.aborted) return;
-      if (result?.status === 'claimed') {
-        finishCheckout();
-        if (!result.token) return onProblem('此订单的兑换码已领取。');
-        if (result.active) {
-          setSource(result.active);
-          setActivated(true);
-          setReply({ base_url: result.base_url, quota: result.quota, models: result.models });
-          setBase(result.base_url);
-          if (token.current) token.current.value = '';
-          try { localStorage.setItem(gatewayPreference, result.base_url); } catch { /* Session only. */ }
-        }
-        if (result.activation_error) onProblem(result.activation_error);
-        setReveal({ ...result, plan_key: order.plan_key });
-        return;
-      }
-      if (result?.status === 'expired') return expire();
-      if (terminalClaimErrors.has(result?.error)) return finishCheckout(result.error);
-      setCheckoutStatus(result?.status === 'pending' ? '等待付款确认…' : '正在重试确认付款…');
-      task.timer = setTimeout(poll, 3000);
-    }
-    if (!gatewayClaims.get(api)?.complete) scheduleExpiry();
-    void poll();
-  }
-
-  useEffect(() => {
-    const saved = readPendingOrder();
-    if (!trusted) return;
-    const claim = gatewayClaims.get(api);
-    const pending = claim && (!saved || claim.raw === saved.raw) ? claim : saved;
-    if (pending) {
-      const { order, raw } = pending;
-      setBase(order.base_url);
-      setSource('');
-      setTier(order.plan_key);
-      const task = { order, raw, controller: new AbortController() };
-      checkout.current = task;
-      pollOrder(task, '正在确认上次付款订单…');
-    }
-    return () => { suspendCheckout(); };
-  }, [api, trusted]);
-
-  const reopenPayment = url => openExternal(api, url).catch(() => onProblem('无法打开付款页面，请重试。'));
-
-  async function beginCheckout() {
-    if (checkout.current) return;
-    onProblem('');
-    if (!checkoutEnabled) {
-      await openExternal(api, passSiteUrl).catch(() => onProblem('无法打开 Biscuit Pass 页面。'));
-      return;
-    }
-    const controller = new AbortController();
-    const task = { controller, timer: 0 };
-    checkout.current = task;
-    setCheckoutStatus('正在打开付款页面…');
-    const request = (action, data) => api.request('subscription', { action, ...data }, controller.signal);
-    try {
-      const result = await request('gateway_order_create', { base_url: checkoutBase, plan_key: tier });
-      if (controller.signal.aborted) return;
-      if (result.error) return finishCheckout(result.error);
-      const order = validatePendingOrder(result);
-      if (order?.plan_key !== tier || order.base_url !== offerCurrent.base_url) throw new Error();
-      const raw = JSON.stringify(order);
-      try { localStorage.setItem(pendingGatewayOrder, raw); task.raw = raw; } catch { /* Continue in this panel. */ }
-      task.order = order;
-      void reopenPayment(order.checkout_url);
-      pollOrder(task, '等待付款确认…');
-    } catch {
-      if (!controller.signal.aborted) {
-        finishCheckout('无法打开付款页面，请重试。');
-      }
-    }
-  }
-
-  return <>
-    <div className="pass-checkout">
-      <div className="pass-checkout__tiers" role="group" aria-label="Biscuit Pass 套餐">
-        {tiers.map(plan => <button type="button" key={plan.plan_key} aria-pressed={tier === plan.plan_key}
-          disabled={locked || !!checkoutStatus || (checkoutEnabled && !plan.checkout_available)}
-          onClick={() => setTier(plan.plan_key)}>{tierTitle(plan.plan_key)} {planPriceLabel(plan)}</button>)}
-      </div>
-      {checkoutStatus ? <div className="pass-checkout__waiting">
-        <span role="status">{checkoutStatus}</span>
-        {checkoutUrl && <button type="button" className="act" onClick={() => reopenPayment(checkoutUrl)}>打开付款页面</button>}
-        <button type="button" className="act" onClick={() => finishCheckout()}>取消</button>
-      </div> : <button type="button" className="act pass-checkout__start"
-        disabled={locked || !offerCurrent || (checkoutEnabled && !tiers.some(plan => plan.plan_key === tier && plan.checkout_available))}
-        onClick={beginCheckout}>立即订阅<ArrowUpRight size={14}/></button>}
-    </div>
-    <form className="plan-form" onSubmit={async event => {
-      event.preventDefault();
-      clear();
-      const connection = fields();
-      if (!savedSource) setSource('');
-      const result = await run('gateway_models', connection);
-      if (result) {
-        setReply(result);
-        setBase(result.base_url);
-        try { localStorage.setItem(gatewayPreference, result.base_url); } catch { /* Session only. */ }
-      }
-    }}>
-      <p>粘贴 Biscuit Pass 兑换码即可共用 DeepSeek、Kimi、GLM、Qwen、MiniMax、Grok 全系模型。</p>
-      {!!saved.length && <label>订阅配置
-        <select aria-label="订阅配置" value={savedSource?.name || ''} disabled={locked} onChange={event => {
-          setSource(event.target.value); token.current.value = ''; clear();
-        }}>
-          <option value="">使用新的订阅 Token</option>
-          {saved.map(row => <option key={row.name}>{row.name}</option>)}
-        </select>
-      </label>}
-      <label>订阅 Token
-        <input id="gateway-token" ref={token} type="password" autoComplete="off" spellCheck="false" maxLength={4096}
-          required={!savedSource} readOnly={!!savedSource}
-          placeholder={savedSource ? '已保存在本机' : '粘贴订阅 Token（biscuit_...）'}
-          disabled={locked} onChange={clear}/>
-      </label>
-      <label>网关地址
-        <input type="url" autoComplete="off" spellCheck="false" required maxLength={2048}
-          placeholder={defaultGateway} value={savedSource?.base_url || base}
-          disabled={locked} readOnly={!!savedSource}
-          onChange={event => { setBase(event.target.value); token.current.value = ''; clear(); }}/>
-      </label>
-      <div className="gateway-actions">
-        <button className="primary" disabled={locked} type="submit"><RefreshCw size={14}/>读取模型与额度</button>
-        <button type="button" className="usage-link" onClick={() =>
-          openExternal(api, passSiteUrl).catch(() => onProblem?.('无法打开 Biscuit Pass 页面。'))
-        }>了解 Biscuit Pass<ArrowUpRight size={14}/></button>
-      </div>
-    </form>
-    {quota && <dl className="gateway-quota" aria-label="订阅额度">
-      <div><dt>套餐</dt><dd>{quota.plan}</dd></div>
-      <div><dt>剩余额度 (USD)</dt><dd>{usd.format(quota.remaining_usd)} / {usd.format(quota.limit_usd)}</dd></div>
-      <div><dt>状态</dt><dd>{quotaStatus[quota.status]}</dd></div>
-      <div><dt>到期时间</dt><dd><time dateTime={quota.expires_at}>{new Date(quota.expires_at).toLocaleString('zh-CN')}</time></dd></div>
-    </dl>}
-    {reply?.models?.length ? <>
-      {reply.models.length > 8 && <input className="gateway-filter" type="search" aria-label="筛选网关模型"
-        placeholder={`搜索 ${reply.models.length} 个可用模型（如 glm-5.4 / deepseek / qwen4 / kimi / grok）`}
-        spellCheck="false" autoComplete="off" value={filter} onChange={event => setFilter(event.target.value)}/>}
-      <div className="gateway-catalog" aria-label="网关模型">
-        {visibleModels.map(model => {
-          const active = models.some(row => row.plan === 'biscuit-gateway' && row.base_url === reply.base_url &&
-            row.model === model.id && row.using);
-          return <button className="catalog-model" disabled={locked} type="button" key={model.id}
-            aria-pressed={active} onClick={async () => {
-              const connection = fields();
-              const result = await run('gateway_activate', { ...connection, model: model.id });
-              if (result?.active) {
-                setSource(result.active);
-                if (token.current) token.current.value = '';
-                setActivated(true);
-                if (result.reveal && connection.key) {
-                  const plan = passTiers.find(row => quota.plan.toLowerCase().includes(row.plan_key) ||
-                    row.limit_usd === quota.limit_usd);
-                  setReveal({ token: connection.key, plan_key: plan?.plan_key, limit_usd: quota.limit_usd, active: result.active });
-                }
-              }
-            }}>
-            <span>{model.label}{model.label !== model.id && <small>{model.id}</small>}
-              <small>{[
-                model.limit && '上下文 ' + model.limit.toLocaleString('zh-CN'),
-                model.vision && '支持图片', model.tools && '支持工具',
-              ].filter(Boolean).join(' · ')}</small>
-            </span>
-            {active ? <span className="using"><Check size={14}/>使用中</span> : <ChevronRight size={16}/>}
-          </button>;
-        })}
-        {!visibleModels.length && <p className="small-note">没有匹配的模型。</p>}
-      </div>
-    </> : quota?.status === 'active' && <p>此订阅当前没有可用模型。</p>}
-    {activated && <button type="button" className="act gateway-return" onClick={close}>回到对话 <kbd>Esc</kbd></button>}
-    {reveal && <PassReveal pass={reveal} dismiss={() => setReveal(null)} start={() => {
-      setReveal(null);
-      if (reveal.active) close();
-    }}/>}
-  </>;
-}
-
 export function Connections({ api, status, workspace, models, trusted, view }) {
   const [data, setData] = useState({});
   const [active, setActive] = useState('');
@@ -602,7 +194,7 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
   const [client, setClient] = useState(null);
   const [launch, setLaunch] = useState(null);
   const [confirmId, confirm] = useState('');
-  const [source, setSource] = useState('gateway');
+  const [source, setSource] = useState('plans');
   const controller = useRef(null);
   const area = useRef(null);
   const locked = !!active || !!status.busy || trusted !== true;
@@ -650,7 +242,7 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
         setCatalogs(current => ({ ...current, [fields.plan]: reply.models }));
       } else if (action === 'remove') {
         setNote('已从本机移除配置。');
-      } else if (!action.startsWith('gateway_')) {
+      } else {
         setData(reply);
         if (action === 'logout') setNote(reply.revoked ? '已退出该账户。' : '本机令牌已删除。未能确认远程撤销，请到 ChatGPT 检查授权。');
       }
@@ -679,7 +271,7 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
     setProblem('');
     confirm('');
     if (view === 'clients') refreshClients();
-    else setSource('gateway');
+    else setSource('plans');
   }, [view]);
   return <div ref={area}>
     {client ? <div className="settings-console" onKeyDown={event => {
@@ -701,6 +293,9 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
           <section className="add-model" aria-labelledby="add-model-title">
             <h2 id="add-model-title">添加模型 / 接入服务</h2>
             {trusted === false && <p className="provider-warning">请在桌面应用中连接服务或修改密钥。</p>}
+            <button type="button" className="act pass-settings-link" onClick={api.openBiscuitPass}>
+              Biscuit 订阅<ChevronRight size={15}/>
+            </button>
             <SourceSwitcher selected={source} onChange={chooseSource}/>
             <div id="model-source-panel" role="tabpanel" aria-labelledby={'model-source-' + source}>
               {source === 'chatgpt' && <Accounts {...{ data, run, locked, status, confirmId, confirm }}
@@ -709,7 +304,6 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
                 <PlanForm plans={data.plans} save={fields => run('save', fields)} locked={locked}
                   run={run} catalogs={catalogs} clear={() => setProblem('')}/> :
                 trusted && !active && <button className="act" onClick={() => run('list')}>重新读取套餐</button>)}
-              {source === 'gateway' && <Gateway {...{ api, models, run, locked, trusted }} close={api.closeSettings} onProblem={setProblem}/>}
               {source === 'custom' && trusted && <ModelEditor api={api} name="" locked={locked}/>}
             </div>
           </section>

@@ -64,24 +64,29 @@ const purchasePlans = [
   { plan_key:'max', plan_name:'重度档 · Max', limit_usd:11, cny:99, days:30 },
 ];
 let claimCount = 0;
-let orderCount = 0;
+const orders = [];
+const catalog = [
+  {id:'openai/gpt-fixture', name:'GPT fixture', vision:true, tools:true, context_length:100000},
+  {id:'anthropic/claude-fixture', name:'Claude fixture', vision:true, tools:true, context_length:200000},
+  ...Array.from({length:85}, (_, index) => ({id:'deepseek/fixture-' + index, tools:true})),
+];
 let paid;
+let checkoutCatalogReady = false;
 const fixture = await dialogueFixture(codingTurn, (url, headers) => {
   if (url === '/v1/plans') return { plans:purchasePlans, checkout_enabled:true, provider:'afdian' };
   const checkout = headers.authorization === 'Bearer ' + checkoutToken;
   if (!checkout && headers.authorization !== 'Bearer ' + gatewayToken) return null;
-  if (url === '/v1/models') return {data: [
-    {id:'openai/gpt-fixture', name:'GPT fixture', vision:true, tools:true, context_length:100000},
-    {id:'anthropic/claude-fixture', name:'Claude fixture', vision:true, tools:true, context_length:200000},
-  ]};
+  if (url === '/v1/models') return !checkout || checkoutCatalogReady ? {data:catalog} : null;
   if (url === '/v1/quota') return {plan:checkout ? '重度档 · Max' : 'Biscuit Test',
     limit_usd:checkout ? 11 : 10, used_usd:checkout ? 0 : 2.5, remaining_usd:checkout ? 11 : 7.5,
     expires_at:'2099-01-01T00:00:00Z', status:'active'};
   return null;
 }, (url, payload) => {
-  if (url === '/v1/orders' && payload.plan_key === 'max') {
-    orderCount++;
-    return { ...purchasePlans[2], order_id:orderId, claim_secret:claimSecret, provider:'afdian',
+  if (url === '/v1/orders') {
+    const plan = purchasePlans.find(row => row.plan_key === payload.plan_key);
+    if (!plan) return null;
+    orders.push(plan.plan_key);
+    return { ...plan, order_id:orderId, claim_secret:claimSecret, provider:'afdian',
       checkout_url:checkoutUrl, expires_at:new Date(Date.now() + 7_200_000).toISOString() };
   }
   if (url === '/v1/orders/claim' && payload.order_id === orderId && payload.claim_secret === claimSecret) {
@@ -142,6 +147,10 @@ try {
   await expect(page.locator('#startup')).toHaveCount(0);
   await expect(page.locator('.quiet-mark')).toBeVisible({timeout:13000});
   await expect(page.locator('#desk-path')).toHaveText('Biscuit');
+  await page.locator('#open-pass').click();
+  await expect(page.locator('#pass-stage').getByRole('button', {name:'立即订阅', exact:true}).first()).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#input')).toBeFocused();
   for (const [width,height] of [[1440,920],[800,560],[1100,730]]) {
     await resize(app, page, width, height);
     for (const theme of ['light', 'dark']) {
@@ -318,74 +327,182 @@ try {
   await page.getByTitle('移除 离线测试').click();
   await page.getByRole('button', { name:'确认移除', exact:true }).click();
   await expect(planRow).toHaveCount(0);
-  await source('Biscuit 订阅').click();
-  await page.getByLabel('网关地址').fill(fixture.url);
-  await page.getByLabel('订阅 Token', {exact:true}).fill(gatewayToken);
-  await page.getByRole('button', {name:'读取模型与额度'}).click();
-  await expect(page.locator('.gateway-quota')).toContainText('$7.50');
-  await shot('gateway-subscription');
-  const gpt = page.locator('.gateway-catalog button').filter({hasText:'GPT fixture'});
-  await gpt.click();
+  const pass = page.locator('#pass-stage');
+  const passLink = settings.getByRole('button', {name:'Biscuit 订阅', exact:true});
+  const sidebarPass = page.locator('#open-pass');
+  const tiers = pass.getByRole('article');
+  const buy = name => tiers.filter({has:page.getByRole('heading', {name, exact:true})})
+    .getByRole('button', {name:'立即订阅', exact:true});
+  const disclosure = pass.getByText('已有网页端兑换码或换机导入？', {exact:true});
+  const importToken = pass.getByLabel('订阅 Token', {exact:true});
+  const selectPass = async ({ reveal = false } = {}) => {
+    await sidebarPass.click();
+    await expect(pass).toBeVisible();
+    await expect(settings).toBeHidden();
+    await expect(page.locator('#conversation')).toBeHidden();
+    if (!reveal) await expect(pass.getByRole('heading', {name:'Biscuit 订阅', exact:true})).toBeFocused();
+  };
+  await passLink.click();
+  await expect(pass).toBeVisible();
+  await expect(settings).toBeHidden();
+  await pass.getByRole('button', {name:'回到对话'}).click();
+  await expect(page.locator('#input')).toBeFocused();
+  await selectPass();
+  await expect(tiers.getByRole('heading')).toHaveText(['Starter', 'Pro', 'Max']);
+  await expect(tiers.locator('.pass-tier__amount strong')).toHaveText(['$2.00', '$5.30', '$11.00']);
+  await expect(tiers.locator('.pass-tier__price')).toHaveText(['$2.90 · 30 天', '$7.40 · 30 天', '$15.00 · 30 天']);
+  await expect(pass.getByRole('button', {name:'立即订阅', exact:true})).toHaveCount(3);
+  for (const [width, height] of [[1440, 920], [800, 560]]) {
+    await resize(app, page, width, height);
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(value => setTheme(value), theme);
+      await shot(theme + '-pass-tiers-' + width);
+      const boxes = await tiers.evaluateAll(cards => {
+        const stage = document.querySelector('.pass-stage__scroll');
+        return { contentWidth: stage.scrollWidth, stageWidth: stage.clientWidth,
+          cards: cards.map(card => {
+            const { left, right, top, bottom } = card.getBoundingClientRect();
+            return { left, right, top, bottom };
+          }) };
+      });
+      expect(boxes.contentWidth).toBe(boxes.stageWidth);
+      const [starter, pro, max] = boxes.cards;
+      expect(max.right).toBeLessThanOrEqual(width);
+      if (width === 1440) {
+        expect([pro.top, max.top]).toEqual([starter.top, starter.top]);
+        expect(pro.left).toBeGreaterThan(starter.right);
+        expect(max.left).toBeGreaterThan(pro.right);
+      } else {
+        expect([pro.left, max.left]).toEqual([starter.left, starter.left]);
+        expect(pro.top).toBeGreaterThan(starter.bottom);
+        expect(max.top).toBeGreaterThan(pro.bottom);
+      }
+    }
+  }
+  await resize(app, page, 1440, 920);
+  await page.evaluate(() => setTheme('light'));
+  await page.keyboard.press('Escape');
+  await expect(pass).toBeHidden();
+  await expect(page.locator('#input')).toBeFocused();
+  await selectPass();
+  await expect(importToken).toBeHidden();
+  await disclosure.click();
+  await expect(importToken).toBeVisible();
+  await shot('pass-import');
+  await pass.getByLabel('网关地址').fill(fixture.url);
+  await importToken.fill(gatewayToken);
+  await pass.getByRole('button', {name:'读取模型与额度'}).click();
   const passReveal = page.getByRole('dialog', {name:'Biscuit Pass 已领取'});
   await expect(passReveal).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(passReveal).toHaveCount(0);
-  await expect(gpt).toContainText('使用中');
-  await expect(page.getByLabel('订阅 Token', {exact:true})).toHaveValue('');
-  await page.getByRole('button', {name:'读取模型与额度'}).click();
-  await expect(page.locator('.gateway-quota')).toContainText('有效');
-  const gatewayRow = page.locator('.saved-row').filter({hasText:'openai/gpt-fixture'});
-  await expect(gatewayRow.locator('.using')).toHaveText('使用中');
-  const localRow = page.locator('.saved-row').filter({hasText:'本地模型'});
+  await expect(pass).toBeVisible();
+  await expect(importToken).toBeHidden();
+  await expect(importToken).toHaveValue('');
+  const quota = pass.locator('.gateway-quota');
+  await expect(quota).toContainText('$7.50');
+  await expect(quota).toContainText('有效');
+  await expect(pass.getByRole('group', {name:'订阅模型'}).getByRole('button')).toHaveCount(87);
+  const gpt = pass.getByRole('button', {name:/^GPT fixture/});
+  await expect(gpt).toHaveAttribute('aria-pressed', 'true');
+  await shot('gateway-subscription');
+  const searchModels = pass.getByRole('searchbox', {name:'搜索订阅模型'});
+  await searchModels.fill('CLAUDE');
+  await expect(gpt).toHaveCount(0);
+  const claude = pass.getByRole('button', {name:/^Claude fixture/});
+  await claude.click();
+  await expect(claude).toHaveAttribute('aria-pressed', 'true');
+  await pass.getByRole('button', {name:'刷新额度与模型'}).click();
+  await expect(quota).toContainText('$7.50');
+  await page.keyboard.press('Control+k');
+  await expect(pass).toBeHidden();
+  const gatewayRow = settings.locator('.saved-row').filter({hasText:'openai/gpt-fixture'});
+  const claudeRow = settings.locator('.saved-row').filter({hasText:'anthropic/claude-fixture'});
+  await expect(claudeRow.locator('.using')).toHaveText('使用中');
+  const localRow = settings.locator('.saved-row').filter({hasText:'本地模型'});
   await localRow.getByRole('button', {name:'使用', exact:true}).click();
   await expect(localRow.locator('.using')).toHaveText('使用中');
   await gatewayRow.getByRole('button', {name:'使用', exact:true}).click();
   await expect(gatewayRow.locator('.using')).toHaveText('使用中');
   await shot('saved-models');
   await expect(page.locator('body')).not.toContainText(gatewayToken);
-  await gatewayRow.getByRole('button', {name:/移除/}).click();
-  await gatewayRow.getByRole('button', {name:'确认移除', exact:true}).click();
-  await expect(gatewayRow).toHaveCount(0);
+  const removeModel = async row => {
+    await row.getByRole('button', {name:/移除/}).click();
+    await row.getByRole('button', {name:'确认移除', exact:true}).click();
+    await expect(row).toHaveCount(0);
+  };
+  await removeModel(claudeRow);
+  await removeModel(gatewayRow);
+
   await app.evaluate(({ shell }) => {
-    shell.openExternal = async url => { globalThis.openedPaymentUrl = url; };
+    shell.openExternal = async url => { (globalThis.openedPaymentUrls ??= []).push(url); };
   });
-  await page.getByRole('button', {name:'Max $15.00', exact:true}).click();
-  await page.getByRole('button', {name:'立即订阅', exact:true}).click();
-  await expect(page.getByRole('status').filter({hasText:'等待付款确认…'})).toBeVisible();
-  await expect.poll(() => app.evaluate(() => globalThis.openedPaymentUrl)).toBe(checkoutUrl);
-  await page.getByRole('button', {name:'取消', exact:true}).click();
-  await expect(page.getByRole('button', {name:'立即订阅', exact:true})).toBeEnabled();
+  await selectPass();
+  const waiting = text => pass.getByRole('status').filter({hasText:text});
   const pending = () => page.evaluate(key => JSON.parse(localStorage.getItem(key)), pendingKey);
-  expect(await pending()).toBeNull();
-  const beforePurchase = claimCount;
-  await page.getByRole('button', {name:'立即订阅', exact:true}).click();
-  await expect(page.getByRole('status').filter({hasText:'等待付款确认…'})).toBeVisible();
-  await expect.poll(() => claimCount).toBeGreaterThan(beforePurchase);
+  for (const [name, plan] of [['Starter', 'starter'], ['Pro', 'pro']]) {
+    await buy(name).click();
+    await expect(waiting('等待付款确认…')).toBeVisible();
+    expect((await pending()).plan_key).toBe(plan);
+    await pass.getByRole('button', {name:'取消', exact:true}).click();
+    await expect(buy(name)).toBeEnabled();
+    expect(await pending()).toBeNull();
+  }
+
+  await buy('Max').click();
+  await expect(waiting('等待付款确认…')).toBeVisible();
   const beforeClose = await pending();
-  expect(beforeClose).toEqual({ base_url:fixture.url, order_id:orderId, claim_secret:claimSecret,
-    plan_key:'max', provider:'afdian', checkout_url:checkoutUrl, expires_at:expect.any(String) });
+  expect(beforeClose).toEqual({base_url:fixture.url, order_id:orderId, claim_secret:claimSecret,
+    plan_key:'max', provider:'afdian', checkout_url:checkoutUrl, expires_at:expect.any(String)});
+  await pass.getByRole('button', {name:'打开付款页面'}).click();
+  await expect.poll(() => app.evaluate(() => globalThis.openedPaymentUrls)).toEqual(Array(4).fill(checkoutUrl));
+  await shot('pass-checkout-pending');
+
   await page.keyboard.press('Escape');
-  await expect(settings).toBeHidden();
+  await expect(pass).toBeHidden();
+  await expect(page.locator('#input')).toBeFocused();
   expect(await pending()).toEqual(beforeClose);
+  await page.keyboard.press('Control+k');
+  await expect(settings).toBeVisible();
+  await passLink.click();
+  await expect(waiting('等待付款确认…')).toBeVisible();
+
   const releaseClaim = paidClaim();
   const beforeResume = claimCount;
-  await page.keyboard.press('Control+k');
-  await source('Biscuit 订阅').click();
-  await expect(page.getByRole('status').filter({hasText:'正在确认上次付款订单…'})).toBeVisible();
-  await expect(page.getByRole('button', {name:'Max $15.00', exact:true})).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByLabel('网关地址')).toHaveValue(fixture.url);
-  await expect.poll(() => claimCount).toBe(beforeResume + 1);
-  await page.keyboard.press('Control+k');
-  await expect(settings).toBeHidden();
+  await page.reload();
+  await expect(page.locator('#startup')).toHaveCount(0, {timeout:15000});
+  await selectPass();
+  expect(await pending()).toEqual(beforeClose);
+  await expect(waiting('正在确认上次付款订单…')).toBeVisible();
+  await expect.poll(() => claimCount).toBeGreaterThan(beforeResume);
   releaseClaim();
-  await expect.poll(pending).toBeNull();
-  await page.keyboard.press('Control+k');
-  await expect(passReveal).toBeVisible({ timeout:12_000 });
-  expect(claimCount).toBe(beforeResume + 1);
-  expect(orderCount).toBe(2);
+  await expect(waiting('付款已确认，正在启用模型…')).toBeVisible();
+  expect(await pending()).toEqual(beforeClose);
+  const receipt = path.join(config, 'pass-claims', orderId + '.json');
+  if (process.platform !== 'win32') expect((await fs.stat(receipt)).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(await fs.readFile(receipt, 'utf8')).token).toBe(checkoutToken);
+  const claimsAfterPayment = claimCount;
+
+  // Finish the privately saved claim while the user is back in chat.
+  await page.keyboard.press('Escape');
+  checkoutCatalogReady = true;
+  await expect.poll(pending, {timeout:12000}).toBeNull();
+  await expect(page.locator('#model')).toContainText('openai/gpt-fixture');
+  await expect(passReveal).toHaveCount(0);
+  await selectPass({ reveal:true });
+  await expect(passReveal).toBeVisible();
+  expect(claimCount).toBe(claimsAfterPayment);
+  expect(orders).toEqual(['starter', 'pro', 'max']);
+  await expect(fs.stat(receipt)).rejects.toMatchObject({code:'ENOENT'});
+  const modelFile = path.join(config, 'models.json');
+  if (process.platform !== 'win32') expect((await fs.stat(modelFile)).mode & 0o777).toBe(0o600);
+  const savedPass = Object.values(JSON.parse(await fs.readFile(modelFile, 'utf8')))
+    .find(row => row.plan === 'biscuit-gateway');
+  expect(savedPass).toMatchObject({key:checkoutToken, model:'openai/gpt-fixture'});
   const storage = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]));
   expect(storage).not.toMatch(/claim_secret|biscuit_[a-f0-9]{64}/i);
   const passCard = passReveal.getByRole('button', {name:/Biscuit Pass.*Max.*11.00/i});
+  await expect(passCard).toBeFocused();
   await expect(passCard).toContainText('$15.00 · 30d');
   await expect(passCard.locator('.pass-card__turn')).not.toHaveClass(/is-entering/);
   await shot('biscuit-pass-reveal');
@@ -404,13 +521,22 @@ try {
   await expect(page.locator('body')).not.toContainText(checkoutToken);
   await passReveal.getByRole('button', {name:'开始使用'}).click();
   await expect(passReveal).toHaveCount(0);
-  await expect(page.locator('#shelf')).toBeHidden();
+  await expect(pass).toBeHidden();
+  await expect(settings).toBeHidden();
+  await expect(page.locator('#input')).toBeFocused();
+  await selectPass();
+  await expect(quota).toContainText('$11.00');
+  await searchModels.fill('claude');
+  await claude.click();
+  await expect(claude).toHaveAttribute('aria-pressed', 'true');
+  await page.reload();
+  await expect(page.locator('#startup')).toHaveCount(0, {timeout:15000});
+  await selectPass();
+  await expect(quota).toContainText('$11.00');
+  await expect(claude).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Control+k');
-  await source('Biscuit 订阅').click();
-  await expect(gatewayRow.locator('.using')).toHaveText('使用中');
-  await gatewayRow.getByRole('button', {name:/移除/}).click();
-  await gatewayRow.getByRole('button', {name:'确认移除', exact:true}).click();
-  await expect(gatewayRow).toHaveCount(0);
+  await removeModel(gatewayRow);
+  await removeModel(claudeRow);
   await page.getByRole('button', {name:'编辑模型 本地模型'}).click();
   await expect(page.getByLabel('API key', {exact:true})).toBeVisible();
   await shot('custom-api-settings');
@@ -422,15 +548,15 @@ try {
   await page.locator('#model').click();
   await expect(page.locator('#model-options')).toContainText('本地模型');
   await page.getByRole('button', {name:'管理模型与订阅…'}).click();
-  await expect(page.getByLabel('网关地址')).toHaveValue(fixture.url);
-  await expect(page.getByLabel('订阅 Token', {exact:true})).toHaveValue('');
+  await expect(passLink).toBeVisible();
+  await expect(settings.getByLabel('网关地址')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(page.locator('#model')).toHaveText('连接模型');
   const stored = JSON.parse(await fs.readFile(path.join(config,'models.json'), 'utf8'));
   expect(Object.keys(stored)).toEqual(['本地模型']);
   await checkTask({page, tmp, shot, fixture});
   expect(errors).toEqual([]);
-  console.log('PASS project geometry, search, import/definition targets, mentions, terminal lifecycle, plan validation and removal');
+  console.log('PASS project geometry, search, import/definition targets, mentions, terminal lifecycle, plan validation, standalone Pass, resumable checkout and saved models');
 } catch (err) {
   if (page && !page.isClosed()) {
     console.error((await page.locator('body').innerText()).slice(0,900));

@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="vendor/xterm.css">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="studio.css">
+<link rel="stylesheet" href="pass.css">
 <link rel="stylesheet" href="delivery.css">
 </head>
 <body data-side="on">
@@ -69,7 +70,7 @@
       <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2.5"/><path d="m5 8 2 2 4-4"/></svg>
       <span class="nav__text">交付验收</span><span class="nav__key" aria-hidden="true">Ctrl ⇧ Y</span>
     </button>
-    <button class="nav" id="open-pass" type="button" title="Biscuit 订阅 · 一卡用全系编程模型">
+    <button class="nav" id="open-pass" type="button" aria-controls="pass-stage" title="Biscuit 订阅 · 一卡用全系编程模型">
       <svg class="icon icon--fill" viewBox="0 0 7200 7200" aria-hidden="true"><g transform="translate(0,7200) scale(2.647059,-2.647059)"><path d="M1195 2458 c-186 -22 -393 -109 -503 -211 -37 -35 -79 -70 -93 -79 -44 -28 -63 -81 -56 -162 9 -99 10 -98 -183 -161 -246 -80 -297 -138 -235 -265 7 -14 15 -68 18 -120 11 -178 63 -318 136 -367 44 -30 72 -32 46 -3 -10 11 -14 20 -8 20 5 0 18 -9 29 -21 57 -64 184 -99 377 -105 162 -5 181 -10 233 -66 121 -127 139 -384 43 -597 -36 -78 -36 -78 42 -46 217 88 461 269 604 449 l65 80 -34 30 c-121 112 -128 323 -21 686 70 234 86 309 94 440 l7 105 13 -45 c22 -75 9 -215 -33 -350 -154 -491 -156 -705 -9 -817 150 -114 389 24 748 433 137 156 178 305 117 421 -50 96 -597 626 -692 672 -152 73 -467 108 -705 79z m1260 -700 c124 -143 82 -336 -105 -487 l-37 -30 43 66 c99 150 126 317 71 436 -31 68 -22 73 28 15z"/></g></svg>
       <span class="nav__text">Biscuit 订阅</span>
     </button>
@@ -133,6 +134,24 @@
     <span class="shelf__hint" id="shelf-hint"></span>
   </div>
 </section>
+
+<main class="pass-stage" id="pass-stage" aria-labelledby="pass-title" hidden>
+  <header class="pass-stage__bar">
+    <button class="act" id="pass-close" type="button" aria-keyshortcuts="Escape">
+      <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M12 8H4m3.5-3.5L4 8l3.5 3.5"/></svg>
+      回到对话 <kbd aria-hidden="true">Esc</kbd>
+    </button>
+  </header>
+  <div class="pass-stage__scroll">
+    <div class="pass-page">
+      <header class="pass-page__header">
+        <div><span class="pass-mark" aria-hidden="true"></span><h1 id="pass-title" tabindex="-1">Biscuit 订阅</h1></div>
+        <p>DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok — 一份透明美元额度，付款即用，手动续订不自动扣费</p>
+      </header>
+      <div class="connection-detail" id="pass-panel"></div>
+    </div>
+  </div>
+</main>
 
 <main class="conversation" id="conversation">
 <section class="sheet" id="sheet">

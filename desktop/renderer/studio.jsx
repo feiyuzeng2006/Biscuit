@@ -6,6 +6,7 @@ import { ProjectMap } from './project-map.jsx';
 import { Activity, ActivityLink } from './activity.jsx';
 import { Delivery } from './delivery.jsx';
 import { Connections, createClients } from './connections.jsx';
+import { BiscuitPass } from './pass.jsx';
 
 const desktop = window.feiyuDesktop;
 const invoke = (command, args) => desktop.core.invoke(command, args);
@@ -184,7 +185,7 @@ function Finder({ api, close, visible, focusFile, needDesk, scope }) {
   </Sheet>;
 }
 
-function Studio({ api, workspace, status, visible, needDesk, panel, models, modelsTrusted, connections }) {
+function Studio({ api, workspace, status, visible, needDesk, panel, models, modelsTrusted, connections, passVisible }) {
   const [focus, setFocus] = useState(null);
   const close = () => api.open(null);
   return <>
@@ -200,6 +201,8 @@ function Studio({ api, workspace, status, visible, needDesk, panel, models, mode
       needDesk={needDesk} focusFile={setFocus} />}
     {connections && createPortal(<Connections api={api} workspace={workspace} status={status}
       models={models} trusted={modelsTrusted} view={connections.view}/>, connections.node)}
+    {createPortal(<BiscuitPass api={api} status={status} models={models} trusted={modelsTrusted}
+      visible={passVisible}/>, api.passHost)}
   </>;
 }
 

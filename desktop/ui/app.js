@@ -6,6 +6,7 @@ document.body.dataset.platform = DESKTOP?.platform || "";
 const $ = (id) => document.getElementById(id);
 const streamEl = $("stream");
 const conversation = $("conversation");
+const passStage = $("pass-stage");
 const sheetEl = $("sheet");
 const inputEl = $("input");
 const paletteEl = $("palette");
@@ -151,21 +152,37 @@ function openConnections() {
   }
 }
 function openBiscuitPass() {
-  openConnections();
-  requestAnimationFrame(() => {
-    const tab = $("shelf-pane").querySelector("#model-source-gateway");
-    if (tab && tab.getAttribute("aria-selected") !== "true") tab.click();
-    requestAnimationFrame(() => {
-      const target = $("shelf-pane").querySelector("#gateway-token") || $("shelf-pane").querySelector("#model-source-gateway");
-      target?.scrollIntoView({ block: "center" });
-      if (target && !target.readOnly && !target.disabled) target.focus();
-    });
-  });
+  showBiscuitPass(true);
+}
+function passOpen() { return !passStage.hidden; }
+function showBiscuitPass(on) {
+  if (on === passOpen()) return;
+  if (on) {
+    showShelf(false);
+    if (termOn) showTerm(false);
+    if (drawerMode) setSide(false, false);
+    if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
+    closeMenus();
+  }
+  conversation.hidden = on;
+  passStage.hidden = !on;
+  studio?.update({ passVisible: on });
+  if (on) {
+    $("open-pass").setAttribute("aria-current", "page");
+    if (online) send({ op: "models" });
+    passStage.querySelector(".pass-stage__scroll").scrollTop = 0;
+    if (passStage.inert) requestAnimationFrame(() => { if (passOpen()) $("pass-title").focus(); });
+    else $("pass-title").focus();
+  } else {
+    $("open-pass").removeAttribute("aria-current");
+    inputEl.focus();
+  }
 }
 function openNavigator() { studio?.open("find"); }
 $("find-code").onclick = openNavigator;
 $("open-delivery").onclick = () => studio?.open("delivery");
 $("open-pass").onclick = openBiscuitPass;
+$("pass-close").onclick = () => showBiscuitPass(false);
 $("mode").onclick = () => send({ op: "cycle_mode" });
 $("shelf-close").onclick = () => showShelf(false);
 $("plan-hint").querySelector("button").onclick = () => DESKTOP.core.invoke("open_url", {
@@ -1342,6 +1359,7 @@ function handle(ev) {
       closeThinking();
       dropAsk();
       showShelf(false);
+      showBiscuitPass(false);
       dropUnread();
       showHistory(ev.history);
       break;
@@ -1722,6 +1740,7 @@ function showTerm(on) {
   syncHello();
   if (!on) { if (wasFocused) $("act-term").focus(); return; }
   if (shelfOpen()) showShelf(false);
+  if (passOpen()) showBiscuitPass(false);
   closeMenus();
   openTerm();
   refitTerminal();
@@ -1755,6 +1774,7 @@ function shelfOpen() { return !$("shelf").hidden; }
 function showShelf(on) {
   if (on === shelfOpen()) return;
   if (on) {
+    showBiscuitPass(false);
     closeMenus();
   }
   conversation.hidden = on;
@@ -3034,7 +3054,7 @@ document.addEventListener("feiyu:show-updates", () => {
 function syncDrawerFocus() {
   const sideLayer = drawerMode && document.body.dataset.side === "on";
   const fileLayer = COMPACT.matches && document.body.dataset.files === "on";
-  for (const panel of [conversation, $("shelf")]) panel.inert = sideLayer || fileLayer;
+  for (const panel of [conversation, $("shelf"), passStage]) panel.inert = sideLayer || fileLayer;
   $("side").inert = document.body.dataset.side === "off" || fileLayer && !sideLayer;
   const files = document.querySelector(".files-panel");
   if (files) files.inert = sideLayer;
@@ -3074,6 +3094,7 @@ $("scrim").onclick = () => { setSide(false); $("side-toggle").focus(); };
 $("new-talk").onclick = () => {
   if (drawerMode) setSide(false, false);
   showShelf(false);
+  showBiscuitPass(false);
   send({ op: "new" });
 };
 $("find").addEventListener("input", renderTalks);
@@ -3192,6 +3213,7 @@ function hello() {
   send({ op: "status" });
   send({ op: "sessions" });
   send({ op: "bots" });
+  if (passOpen()) send({ op: "models" });
   if (shelfOpen()) {
     send({ op: "catalog" });
     send({ op: "profiles" });
@@ -3714,6 +3736,9 @@ document.addEventListener("keydown", event => {
     } else if (shelfOpen()) {
       event.preventDefault();
       showShelf(false);
+    } else if (passOpen()) {
+      event.preventDefault();
+      showBiscuitPass(false);
     } else if (terminal) { showTerm(false); $("act-term").focus(); }
     else if (busy) interrupt();
     return;
@@ -3723,7 +3748,7 @@ document.addEventListener("keydown", event => {
     if (key.toLowerCase() === "p" && !terminal && !event.shiftKey) { event.preventDefault(); openNavigator(); }
     if (key.toLowerCase() === "y" && !terminal && event.shiftKey) { event.preventDefault(); studio?.open("delivery"); }
     if (key === "k") { event.preventDefault(); showShelf(!shelfOpen()); }
-    if (key === "n") { event.preventDefault(); showShelf(false); send({ op: "new" }); }
+    if (key === "n") { event.preventDefault(); $("new-talk").click(); }
     if (key === "b") { event.preventDefault(); $("side-toggle").click(); }
     if (key === "`") { event.preventDefault(); showTerm(!termOn); }
     return;
@@ -3923,7 +3948,8 @@ document.addEventListener("biscuit:mention", ({ detail }) => {
 
 studio = window.createBiscuitStudio?.(welcome, {
   send: (...args) => send(...args),
-  termTheme, pickDesk, openConnections, mountModelForm, modelSource, closeSettings: () => showShelf(false),
+  termTheme, pickDesk, openConnections, mountModelForm, modelSource,
+  openBiscuitPass, closeBiscuitPass: () => showBiscuitPass(false), passHost: $("pass-panel"),
   setupVerify: () => openGeneralSetting("校验命令"),
   dismissLayers() {
     if (drawerMode) setSide(false, false);
@@ -3934,6 +3960,7 @@ studio = window.createBiscuitStudio?.(welcome, {
   },
   draft(text) {
     if (shelfOpen()) showShelf(false);
+    if (passOpen()) showBiscuitPass(false);
     if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
     const space = inputEl.selectionStart && !/\s/.test(inputEl.value[inputEl.selectionStart-1]) ? " " : "";
     inputEl.setRangeText(space + text, inputEl.selectionStart, inputEl.selectionEnd, "end");

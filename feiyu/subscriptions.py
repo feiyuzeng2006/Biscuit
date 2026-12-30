@@ -5,6 +5,7 @@ import http.client
 import ipaddress
 import json
 import math
+from pathlib import Path
 import re
 import threading
 import time
@@ -13,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from . import __version__, chatgpt, keys
+from .taskstate import PersistenceError, atomic_json
 
 GATEWAY = "biscuit-gateway"
 PASS_TIERS = ("starter", "pro", "max")
@@ -181,35 +183,50 @@ def gateway_order_claim(base, order_id, claim_secret):
     if (not _matches(ORDER_ID, order_id) or not _matches(CLAIM_SECRET, claim_secret)
             or claim_secret in base):
         raise chatgpt.AccountError("订单领取凭据格式不正确。")
-    data = gateway_request(base, None, "/orders/claim", limit=32_768,
-                           payload={"order_id": order_id, "claim_secret": claim_secret})
-    status, token = data.get("status"), data.get("token")
-    if status in ("pending", "expired"):
-        return {"status": status}
-    if status == "claimed":
-        if token is None:
+    receipt = pass_receipt_path(order_id)
+    digest = hashlib.sha256(claim_secret.encode()).hexdigest()
+    try:
+        saved = json.loads(receipt.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        saved = None
+    if saved is None:
+        data = gateway_request(base, None, "/orders/claim", limit=32_768,
+                               payload={"order_id": order_id, "claim_secret": claim_secret})
+        status, token = data.get("status"), data.get("token")
+        if status in ("pending", "expired"):
+            return {"status": status}
+        if status == "claimed" and token is None:
             return {"status": status, "token": None}
-        if _matches(PASS_TOKEN, token):
-            result = {"status": status, "token": token, "base_url": base, "models": [],
-                      "quota": None, "active": None}
-            # The server has consumed the one-time claim. Keep the token if follow-up requests fail.
-            try:
-                result.update(_pass_plan(data, "plan"), expires_at=_pass_expiry(data))
-            except ValueError:
-                pass
-            if token in base:
-                return result
-            try:
-                result["quota"] = gateway_quota(base, token)
-            except chatgpt.AccountError:
-                pass
-            if result["quota"] is None or result["quota"]["status"] == "active":
-                try:
-                    result["models"] = list(gateway_catalog(base, token).values())
-                except chatgpt.AccountError:
-                    pass
-            return result
-    raise chatgpt.AccountError("Biscuit 网关返回的领取状态不正确。")
+        if status != "claimed" or not _matches(PASS_TOKEN, token) or token in base:
+            raise chatgpt.AccountError("Biscuit 网关返回的领取状态不正确。")
+        saved = {"base_url": base, "token": token, "claim_digest": digest}
+        try:
+            saved.update(_pass_plan(data, "plan"), expires_at=_pass_expiry(data))
+        except ValueError:
+            pass
+        # The gateway returns the token once. Persist it before reading the catalog.
+        try:
+            atomic_json(receipt, saved)
+        except (OSError, PersistenceError):
+            return {"status": "claimed", "token": token,
+                    "activation_error": "付款已确认，但无法保存到本机。请复制备份兑换码并检查配置目录。"}
+    elif saved.get("base_url") != base or saved.get("claim_digest") != digest:
+        raise chatgpt.AccountError("没有找到付款订单，或领取凭据无效。")
+
+    token = saved["token"]
+    result = {key: value for key, value in saved.items() if key != "claim_digest"}
+    try:
+        quota = gateway_quota(base, token)
+        models = list(gateway_catalog(base, token).values()) if quota["status"] == "active" else []
+    except chatgpt.AccountError:
+        return {"status": "activating"}
+    if not models:
+        return {"status": "activating"}
+    return dict(result, status="claimed", quota=quota, models=models, active=None)
+
+
+def pass_receipt_path(order_id):
+    return Path(keys.STORE).with_name("pass-claims") / (order_id + ".json")
 
 
 def gateway_catalog(base, token):
@@ -431,6 +448,7 @@ class Connections:
 
     def fetch_checkout(self, msg):
         action, base = msg["action"], msg.get("base_url")
+        queued = False
         try:
             if action == "gateway_plans":
                 result = gateway_plans(base)
@@ -438,34 +456,42 @@ class Connections:
                 result = gateway_order_create(base, msg.get("plan_key"))
             else:
                 result = gateway_order_claim(base, msg.get("order_id"), msg.get("claim_secret"))
-                if result.get("token"):
+                if result.get("models"):
                     self.server.inbox.put(("subscription_claim", json.dumps((msg, result))))
+                    queued = True
                     return
         except chatgpt.AccountError as exc:
             result = {"error": str(exc)}
         except Exception:
             result = {"error": "暂时无法处理 Biscuit 订单，请稍后重试。"}
         finally:
-            if action != "gateway_plans":
+            if action != "gateway_plans" and not queued:
                 self.checkout.release()
         self.reply(msg, **result)
 
     def activate_claim(self, msg, result):
         models = result["models"]
-        if models:
+        try:
             try:
                 name = save_gateway(result["base_url"], result["token"], models[0], keep_existing=True)
-                if self.server.agent.use_model(name):
-                    result["active"] = name
-                self.server.push_models()
-                self.server.push_help()
-                self.server.push_settings()
-                self.server.push_status()
+                if not self.server.agent.use_model(name):
+                    return self.reply(msg, status="activating")
             except Exception:
+                return self.reply(msg, status="activating")
+            result["active"] = name
+            self.gateway_choices = (result["base_url"], hashlib.sha256(result["token"].encode()).digest(),
+                                    {model["id"]: model for model in models}, time.monotonic())
+            try:
+                pass_receipt_path(msg["order_id"]).unlink(missing_ok=True)
+            except OSError:
                 pass
-        if result["active"] is None:
-            result["activation_error"] = "兑换码已领取。请复制备份，再到 Biscuit 订阅中读取模型与额度。"
-        self.reply(msg, **result)
+            self.server.push_models()
+            self.server.push_help()
+            self.server.push_settings()
+            self.server.push_status()
+            self.reply(msg, **result)
+        finally:
+            self.checkout.release()
 
     def fetch(self, msg):
         ref, action = msg.get("account", ""), msg["action"]
@@ -550,7 +576,7 @@ class Connections:
                     raise chatgpt.AccountError("请先刷新此订阅的模型目录与额度。")
                 previous = keys.load()
                 reveal = _matches(PASS_TOKEN, token) and all(row.get("key") != token for row in previous.values())
-                name = save_gateway(base, token, catalog[2][selected])
+                name = save_gateway(base, token, catalog[2][selected], keep_existing=True)
                 try:
                     activated = agent.use_model(name)
                 except Exception:
