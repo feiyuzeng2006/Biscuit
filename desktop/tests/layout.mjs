@@ -133,7 +133,7 @@ export async function checkZoom(application, page) {
       });
       expect(geometry.scrollWidth).toBe(geometry.clientWidth);
       // DOMRect coordinates can round slightly above the integer viewport at fractional DPI.
-      expect(geometry.panel.right).toBeLessThanOrEqual(geometry.innerWidth + 0.001);
+      expect(geometry.panel.right).toBeLessThanOrEqual(geometry.innerWidth + 0.5);
       expect(geometry.preview.right).toBeLessThanOrEqual(geometry.panel.right - 9);
       expect(geometry.previewScrollWidth).toBeGreaterThan(geometry.previewClientWidth);
       expect(geometry.composer.right).toBeLessThan(geometry.preview.left);
@@ -142,10 +142,27 @@ export async function checkZoom(application, page) {
       const png = await page.screenshot({ path: path.join(root, shot), animations: 'disabled' });
       reports.push({ ...native, ...geometry, screenshot: shot, screenshotPixels: [png.readUInt32BE(16), png.readUInt32BE(20)] });
     }
-    await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(800, 560));
+    await application.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      window.webContents.setZoomFactor(1);
+      window.setContentSize(800, 560);
+    });
+    await expect.poll(async () => {
+      const size = await page.evaluate(() => [innerWidth, innerHeight]);
+      return Math.max(Math.abs(size[0] - 800), Math.abs(size[1] - 560));
+    }).toBeLessThanOrEqual(process.platform === 'win32' ? 2 : 0);
+    const baseWidth = await page.evaluate(() => innerWidth);
     for (const width of [760, 759]) {
-      await application.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(800 / width), width);
-      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+      await application.evaluate(({ BrowserWindow }, zoom) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(zoom), baseWidth / width);
+      await expect.poll(async () => {
+        const actual = await page.evaluate(() => innerWidth);
+        if (actual === width) return actual;
+        await application.evaluate(({ BrowserWindow }, ratio) => {
+          const wc = BrowserWindow.getAllWindows()[0].webContents;
+          wc.setZoomFactor(wc.getZoomFactor() * ratio);
+        }, actual / width);
+        return await page.evaluate(() => innerWidth);
+      }).toBe(width);
       await settle();
       const g = await page.evaluate(() => ({
         fileTrack: getComputedStyle(document.body).getPropertyValue('--file-track'),
