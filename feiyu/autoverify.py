@@ -185,6 +185,7 @@ def _run_cmd(
             cwd=str(cwd),
             env=env,
             shell=False,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

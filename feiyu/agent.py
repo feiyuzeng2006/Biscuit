@@ -1595,14 +1595,17 @@ class Feiyu:
                         touched_count=len(self._turn_touched),
                     )
                     custom_cmd = self.verify if self._allow_verify() else ""
+                    judge = self._auto_verify_judge()
+                    # Only the independent reviewer consumes the diff. Avoid starting
+                    # Git on an offline turn, especially in non-repository folders.
                     report = autoverify_mod.run_full_verification(
                         self.toolbox.root,
                         user_goal=user_message,
                         touched=list(self._turn_touched),
-                        diff_text=self.changes(),
+                        diff_text=self.changes() if judge else "",
                         custom_verify_cmd=custom_cmd,
                         custom_verify_verified=bool(custom_cmd and self.verified_ok is True),
-                        judge_ask=self._auto_verify_judge(),
+                        judge_ask=judge,
                         round_num=av_round + 1,
                         authorize_cmd=self._authorize_autoverify_cmd,
                         offline=bool(self.toolbox.outside and not tools_mod.trust_outside()),
