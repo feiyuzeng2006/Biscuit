@@ -75,7 +75,19 @@ try {
   await expect(page.locator('.files-panel')).toBeHidden();
   await expect(page.locator('body')).toHaveAttribute('data-floating', '1');
   const startBounds = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
-  expect(startBounds.width).toBe(744);
+  const area = await application.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea);
+  // At high DPI a 1024px desktop can be only 512 DIP wide. Check both the
+  // actual available width and containment, independent of the main fitter.
+  if (area.width > 1 && area.height > 1) {
+    const expected = Math.min(744, area.width < 444 ? Math.min(420, area.width) : area.width - 24);
+    expect(Math.abs(startBounds.width - expected)).toBeLessThanOrEqual(2);
+    expect(startBounds.x).toBeGreaterThanOrEqual(area.x);
+    expect(startBounds.x + startBounds.width).toBeLessThanOrEqual(area.x + area.width);
+    expect(startBounds.y).toBeGreaterThanOrEqual(area.y);
+    expect(startBounds.y + startBounds.height).toBeLessThanOrEqual(area.y + area.height);
+  } else {
+    expect(startBounds.width).toBe(744);
+  }
   expect(startBounds.height).toBeGreaterThanOrEqual(124);
   expect(startBounds.height).toBeLessThanOrEqual(148);
   await resize(application, page, 1440, 920);
