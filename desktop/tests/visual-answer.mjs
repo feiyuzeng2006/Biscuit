@@ -22,6 +22,8 @@ if (process.platform === 'win32') {
   env.USERPROFILE = root;
   env.APPDATA = path.join(root, 'AppData', 'Roaming');
   env.LOCALAPPDATA = path.join(root, 'AppData', 'Local');
+  await fs.mkdir(env.APPDATA, { recursive: true });
+  await fs.mkdir(env.LOCALAPPDATA, { recursive: true });
 }
 for (const dir of [workspace, config, results]) await fs.mkdir(dir, { recursive: true });
 

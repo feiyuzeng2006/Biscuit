@@ -29,7 +29,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap ripgrep
-      - run: python -m pip install ".[openai]" "anthropic==2.8.0"
+      - run: python -m pip install ".[openai]" "anthropic==2.8.0" "pytest>=8,<10"
+      - name: Visual answer regression tests
+        run: python -m pytest -q tests/test_visual_answer.py
       - name: Python regression tests
         shell: bash
         run: |
