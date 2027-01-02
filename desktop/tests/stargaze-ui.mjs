@@ -459,6 +459,13 @@ export async function checkExecution(application, page) {
     if (await page.locator('.to-end').isVisible()) await page.locator('.to-end').click();
     await expect.poll(() => page.evaluate(() => bottomGap())).toBeLessThanOrEqual(1);
 
+    // Independently verify that the browser cannot scroll any farther.
+    expect(await page.locator('#sheet').evaluate(el => {
+      const before = el.scrollTop;
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop - before;
+    })).toBeLessThanOrEqual(1);
+
     // Validate the live Markdown against the ordinary rendering and measure only this local path.
     const benchmark = await page.evaluate(() => {
       const prefix = Array.from({ length: 800 }, (_, index) => `段落 ${index} **正文**\n\n`).join('');

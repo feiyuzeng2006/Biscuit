@@ -62,16 +62,23 @@ function plainLine(text) {
   return line.replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/, "").replace(/[*`]/g, "").slice(0, 120);
 }
 
+// Chromium rounds scrollHeight and clientHeight separately, while scrollTop
+// is fractional at e.g. 125% scaling. Remember the actual clamped endpoint.
+let measuredEnd = null;
 function bottomGap() {
-  return Math.max(0, sheetEl.scrollHeight - sheetEl.clientHeight - sheetEl.scrollTop);
+  const limit = sheetEl.scrollHeight - sheetEl.clientHeight;
+  if (measuredEnd?.limit === limit && measuredEnd.top === sheetEl.scrollTop) return 0;
+  return Math.max(0, limit - sheetEl.scrollTop);
 }
 
 function atBottom() { return bottomGap() <= 8; }
 
 function scrollToTop(top) {
-  sheetEl.scrollTop = top;
+  const toBottom = top >= sheetEl.scrollHeight - sheetEl.clientHeight;
+  sheetEl.scrollTop = toBottom ? sheetEl.scrollHeight : top;
   programTop = lastTop = sheetEl.scrollTop;
   lastScrollLimit = sheetEl.scrollHeight - sheetEl.clientHeight;
+  measuredEnd = toBottom ? { limit: lastScrollLimit, top: lastTop } : null;
 }
 
 function keepBottom(wasDown) {
