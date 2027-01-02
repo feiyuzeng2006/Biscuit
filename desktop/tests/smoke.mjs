@@ -90,6 +90,27 @@ try {
   }
   expect(startBounds.height).toBeGreaterThanOrEqual(124);
   expect(startBounds.height).toBeLessThanOrEqual(148);
+  // Startup above uses the real monitor. The following split-pane fixtures
+  // need up to 1440x920 DIP even when the Windows runner is 512 DIP wide.
+  // Keep native scale, frame rounding, input handling and hit testing intact.
+  async function prepareLayoutDisplay() {
+    if (process.platform !== 'win32' || (area.width >= 1464 && area.height >= 944)) return;
+    await application.evaluate(({ screen }) => {
+      const match = screen.getDisplayMatching.bind(screen);
+      screen.getDisplayMatching = rect => {
+        const display = match(rect);
+        return { ...display, workArea: { ...display.workArea, width: 1920, height: 1080 } };
+      };
+    });
+  }
+  if (area.width > 1 && area.width < 760) {
+    await page.keyboard.press('Control+Shift+E');
+    await expect(page.locator('#conversation')).toHaveAttribute('inert', '');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#input')).toBeEditable();
+    await expect(page.locator('#conversation[inert]')).toHaveCount(0);
+  }
+  await prepareLayoutDisplay();
   await resize(application, page, 1440, 920);
   await checkWelcome(application, page);
   await checkLayout(application, page, 'empty');
@@ -115,6 +136,7 @@ try {
   await application.close();
   application = await launch(true);
   page = await application.firstWindow();
+  await prepareLayoutDisplay();
   page.setDefaultTimeout(10000);
   monitor(page);
   await expect(page.locator('#startup')).toHaveCount(0, {timeout:15000});
