@@ -13,28 +13,26 @@ const invoke = (command, args) => desktop.core.invoke(command, args);
 const nameOf = path => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
 const abort = () => new DOMException('已取消', 'AbortError');
 
-// A dialog returns focus to its launcher even when it is closed via Escape.
-// Closing one view leaves the terminal buffers and the editor draft intact.
-function Sheet({ label, close, children, kind }) {
+// Inline editorial panel mounted inside a streaming terminal card in #stream.
+// Closing returns focus to the composer while keeping terminal buffers & drafts intact.
+function Sheet({ label, close, children, kind, host }) {
   const ref = useRef(null);
   useLayoutEffect(() => {
     const node = ref.current;
-    node.showModal();
-    (node.querySelector('[data-initial]') || node.querySelector('input'))?.focus();
-    return () => node.close();
+    if (!node) return;
+    (node.querySelector('[data-initial]') || node.querySelector('input, button'))?.focus({ preventScroll: true });
   }, []);
-  return createPortal(<dialog ref={ref} aria-label={label} className={'studio-dialog ' + kind}
-    onCancel={e => {
-      e.preventDefault();
-      if (!document.activeElement?.closest('.client-console')) close();
-    }}
-    onPointerDown={e => {
-      if (e.target !== e.currentTarget) return;
-      const r = e.currentTarget.getBoundingClientRect();
-      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+  if (!host) return null;
+  return createPortal(<section ref={ref} aria-label={label} className={'studio-inline ' + kind}
+    onKeyDown={e => {
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.activeElement?.closest('.client-console')) {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
     }}>
     {children}
-  </dialog>, document.body);
+  </section>, host);
 }
 
 const sections = { symbols: '符号定义', users: '引用', imports: '依赖', tests: '相关测试' };
@@ -54,7 +52,7 @@ function relations(file, section, query) {
   return { rows, matches: rows.length };
 }
 
-function Finder({ api, close, visible, focusFile, needDesk, scope }) {
+function Finder({ api, close, visible, focusFile, needDesk, scope, host }) {
   const file = scope?.row;
   const [section, setSection] = useState(scope?.section);
   const [query, setQuery] = useState('');
@@ -124,7 +122,7 @@ function Finder({ api, close, visible, focusFile, needDesk, scope }) {
       pick(chosen, event.shiftKey ? 'reference' : visible && (event.metaKey || event.ctrlKey) ? 'map' : 'preview');
     }
   }
-  return <Sheet label={file ? '文件关系' : '查找代码'} kind="finder" close={close}>
+  return <Sheet host={host} label={file ? '文件关系' : '查找代码'} kind="finder" close={close}>
     <header>{multiline ? <><TextSearch size={20}/>
       <div className="finder-log">
         <strong>本地定位</strong><small>{clipped ? '内容过长，已保留开头和结尾' : query.split('\n').length + ' 行文本'}</small>
@@ -185,24 +183,25 @@ function Finder({ api, close, visible, focusFile, needDesk, scope }) {
   </Sheet>;
 }
 
-function Studio({ api, workspace, status, visible, needDesk, panel, models, modelsTrusted, connections, passVisible }) {
+function Studio({ api, workspace, status, visible, needDesk, panel, panelHost, models, modelsTrusted, connections, passVisible }) {
   const [focus, setFocus] = useState(null);
   const close = () => api.open(null);
+  const BoundSheet = useMemo(() => (props) => <Sheet {...props} host={panelHost}/>, [panelHost]);
   return <>
     {visible && <ProjectMap api={api} workspace={workspace} needDesk={needDesk} status={status}
       focus={focus} focusFile={setFocus} />}
     {!visible && <ActivityLink api={api} status={status}/>}
-    {panel === 'delivery' && <Delivery Sheet={Sheet} api={api} workspace={workspace}
+    {panel === 'delivery' && panelHost && <Delivery Sheet={BoundSheet} api={api} workspace={workspace}
       needDesk={needDesk} status={status} close={close}/>}
-    {panel === 'activity' && status.activity && <Sheet label="任务记录" kind="activity-panel" close={close}>
+    {panel === 'activity' && panelHost && status.activity && <Sheet host={panelHost} label="任务记录" kind="activity-panel" close={close}>
       <Activity key={status.activity.task_id} api={api} status={status} close={close}/>
     </Sheet>}
-    {(panel === 'find' || panel?.section) && <Finder api={api} close={close} visible={visible} scope={panel}
+    {(panel === 'find' || panel?.section) && panelHost && <Finder host={panelHost} api={api} close={close} visible={visible} scope={panel}
       needDesk={needDesk} focusFile={setFocus} />}
     {connections && createPortal(<Connections api={api} workspace={workspace} status={status}
       models={models} trusted={modelsTrusted} view={connections.view}/>, connections.node)}
     {createPortal(<BiscuitPass api={api} workspace={workspace} status={status} models={models} trusted={modelsTrusted}
-      visible={passVisible}/>, api.passHost)}
+      visible={!!passVisible}/>, api.passHost)}
   </>;
 }
 
@@ -212,31 +211,46 @@ window.createBiscuitStudio = (node, actions) => {
   const root = createRoot(node);
   const waiting = new Map();
   let sequence = 0;
-  let state = { workspace: '', needDesk: false, status: {}, models: [], modelsTrusted: undefined, visible: false, panel: null };
+  let state = { workspace: '', needDesk: false, status: {}, models: [], modelsTrusted: undefined, visible: false, panel: null, panelHost: null, passVisible: false };
   const render = () => root.render(<Studio key={state.workspace} api={api} {...state}/>);
   const clients = createClients(desktop, actions.termTheme);
   const api = {
     ...actions, clients, invoke,
     open(panel) {
-      if (panel) actions.dismissLayers();
-      state = { ...state, panel };
+      if (panel) {
+        actions.dismissLayers();
+        const panelHost = actions.mountPanel ? actions.mountPanel(panel, () => {
+          state = { ...state, panel: null, panelHost: null };
+          render();
+        }) : null;
+        state = { ...state, panel, panelHost };
+      } else {
+        actions.unmountPanel?.();
+        state = { ...state, panel: null, panelHost: null };
+      }
       render();
     },
     showConnections(node, view) {
       state = { ...state, connections: node ? { node, view } : null };
       render();
     },
+    showPass(visible) {
+      state = { ...state, passVisible: !!visible };
+      render();
+    },
     update(fields) {
       if (state.panel === 'activity' && fields.status && (fields.status.busy ||
         fields.status.activity?.session_id !== state.status.activity?.session_id ||
         fields.status.activity?.task_id !== state.status.activity?.task_id)) {
-        state = { ...state, panel: null };
+        actions.unmountPanel?.();
+        state = { ...state, panel: null, panelHost: null };
       }
       if ('workspace' in fields && state.workspace !== fields.workspace) {
         for (const request of waiting.values()) request.fail(abort());
         api.deliveryDraft = null;
         clients.reset();
-        state = { ...state, panel: null, status: {}, models: [], modelsTrusted: undefined };
+        actions.unmountPanel?.();
+        state = { ...state, panel: null, panelHost: null, status: {}, models: [], modelsTrusted: undefined };
       }
       state = { ...state, ...fields };
       render();

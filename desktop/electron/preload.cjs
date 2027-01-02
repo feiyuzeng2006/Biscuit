@@ -1,8 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 const commands = new Set(['connect', 'send', 'where_am_i', 'switch', 'upload', 'read_image', 'save_delivery',
   'client_list', 'client_start', 'client_write', 'client_resize', 'client_stop',
-  'list_files', 'preview_file', 'open_url', 'notify', 'term_start', 'term_write', 'term_resize', 'term_stop', 'shown', 'title_theme', 'update_state', 'prepare_update', 'apply_update', 'check_updates']);
-const channels = new Set(['feiyu://event', 'feiyu://term', 'feiyu://client', 'feiyu://update', 'feiyu://state', 'feiyu://window-maximized', 'feiyu://window-visible']);
+  'list_files', 'preview_file', 'open_url', 'notify', 'term_start', 'term_write', 'term_resize', 'term_stop', 'shown', 'title_theme', 'resize_dialog', 'update_state', 'prepare_update', 'apply_update', 'check_updates']);
+const channels = new Set(['feiyu://event', 'feiyu://term', 'feiyu://client', 'feiyu://update', 'feiyu://state', 'feiyu://window-maximized', 'feiyu://window-visible', 'feiyu://dialog-dir']);
 contextBridge.exposeInMainWorld('feiyuDesktop', {
   platform: process.platform,
   core: { invoke(command, args = {}) {

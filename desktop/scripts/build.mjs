@@ -24,11 +24,14 @@ for (const bundle of [syntax, workbench]) {
 const notices = [];
 for (const dir of [...packages].sort()) {
   const pkg = JSON.parse(await readFile(path.join(dir, 'package.json'), 'utf8'));
-  const license = await readFile(path.join(dir, 'LICENSE'), 'utf8');
-  notices.push(pkg.name + ' ' + pkg.version + '\n\n' + license.trim());
+  let license = '';
+  for (const cand of ['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'LICENCE', 'license.md', 'license']) {
+    try { license = await readFile(path.join(dir, cand), 'utf8'); break; } catch { /* try next */ }
+  }
+  notices.push(pkg.name + ' ' + pkg.version + '\n\n' + (license.trim() || `License: ${pkg.license || 'see package metadata'}`));
 }
 await writeFile(path.join(root, 'dist/THIRD-PARTY.txt'), notices.join('\n\n----\n\n') + '\n');
 const html = await readFile(path.join(root, 'ui/index.html'), 'utf8');
 await writeFile(path.join(root, 'dist/index.html'), html.replace('<head>', `<head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; object-src 'none'; frame-src biscuit-widget://host/; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="workbench.css">`).replace('<script src="app.js"></script>', '<script src="workbench.js"></script>\n<script src="app.js"></script>'));

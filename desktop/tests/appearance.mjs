@@ -2,9 +2,9 @@ import { expect } from '@playwright/test';
 
 export async function checkAppearance(page) {
   const root = page.locator('html');
-  await page.evaluate(() => { shelf.tab = 'general'; shelf.find = ''; shelf.pick.general = '外观'; showShelf(true); revealDetail($('shelf-pane')); drawShelf(); });
-  await expect(page.locator('.opt__name')).toHaveText(['浅色', '深色', '跟随系统']);
-  const choose = async name => page.locator('.opt').filter({ has: page.getByText(name, { exact: true }) }).click();
+  await page.evaluate(() => openSheet('general', { setting: '外观' }));
+  await expect(page.locator('[data-icard-key="setting-theme"] .icard__label')).toHaveText(['浅色', '深色', '跟随系统']);
+  const choose = async name => page.locator('[data-icard-key="setting-theme"] .icard__choice').filter({ has: page.getByText(name, { exact: true }) }).click();
   await page.emulateMedia({ colorScheme: 'light' });
   await choose('深色');
   await expect(root).toHaveAttribute('data-theme', 'dark');
@@ -45,10 +45,10 @@ export async function checkAppearance(page) {
         foreground: css.getPropertyValue('--text').trim(), risk: css.getPropertyValue('--wash').trim(),
         accent: css.getPropertyValue('--accent').trim() };
     });
-    expect(colors.floor.toLowerCase()).toBe(name === 'dark' ? '#000000' : '#ffffff');
-    expect(colors.accent.toLowerCase()).toBe(name === 'dark' ? '#ededed' : '#111110');
-    expect(colors.key.toLowerCase()).toBe(name === 'dark' ? '#7e7e86' : '#8e8e93');
-    expect(colors.risk.toLowerCase()).toBe(name === 'dark' ? '#221013' : '#fdf2f3');
+    expect(colors.floor.toLowerCase()).toBe(name === 'dark' ? '#121211' : '#ffffff');
+    expect(colors.accent.toLowerCase()).toBe(name === 'dark' ? '#f2efe9' : '#111110');
+    expect(colors.key.toLowerCase()).toBe(name === 'dark' ? '#7e7971' : '#8a8882');
+    expect(colors.risk.toLowerCase()).toBe(name === 'dark' ? '#2a1817' : '#fdf2f3');
     expect(colors.terminal.background).toBe(colors.floor);
     expect(colors.terminal.foreground).toBe(colors.foreground);
     expect(colors.ratio).toBe(4.5);
@@ -76,7 +76,7 @@ export async function checkAppearance(page) {
       expect((Math.max(...values) + 0.05) / (Math.min(...values) + 0.05)).toBeGreaterThanOrEqual(4.5);
     }
     await expect.poll(() => page.locator('#theme-toggle').isVisible()).toBe(true);
-    await page.evaluate(() => { shelf.tab = 'general'; shelf.pick.general = '外观'; showShelf(true); revealDetail($('shelf-pane')); drawShelf(); });
+    await page.evaluate(() => openSheet('general', { setting: '外观' }));
     await page.screenshot({ path: `test-results/appearance-${name}.png`, animations: 'disabled' });
   }
   await page.evaluate(() => showShelf(false));

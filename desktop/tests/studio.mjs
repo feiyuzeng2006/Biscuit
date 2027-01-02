@@ -145,28 +145,36 @@ try {
   page.on('console', msg => { if (msg.type() === 'error') { errors.push(msg.text()); console.error(msg.text()); } });
   page.on('request', r => { if (/^https?:/.test(r.url())) errors.push(r.url()); });
   await expect(page.locator('#startup')).toHaveCount(0);
-  await expect(page.locator('.quiet-mark')).toBeVisible({timeout:13000});
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
+  await expect(page.locator('body')).toHaveAttribute('data-side', 'off');
   await expect(page.locator('#desk-path')).toHaveText('Biscuit');
-  await page.locator('#open-pass').click();
-  await expect(page.locator('#pass-stage').getByRole('button', {name:'立即订阅', exact:true}).first()).toBeEnabled({ timeout: 15000 });
+  const runPalette = async (cmd) => {
+    const box = page.locator('#input');
+    await box.fill(cmd);
+    await expect(page.locator('#palette')).toBeVisible();
+    await page.locator('#palette [role=option]').filter({ hasText: cmd }).first().click();
+  };
+  await runPalette('/pass');
+  await expect(page.locator('[data-icard-key="pass"]').getByRole('button', {name:'立即订阅', exact:true}).first()).toBeEnabled({ timeout: 15000 });
   await page.keyboard.press('Escape');
   await expect(page.locator('#input')).toBeFocused();
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
   for (const [width,height] of [[1440,920],[800,560],[1100,730]]) {
     await resize(app, page, width, height);
     for (const theme of ['light', 'dark']) {
       await page.evaluate(value => setTheme(value), theme);
       await shot(theme + '-' + width);
       const layout = await page.evaluate(() => {
-        const rect = sel => document.querySelector(sel).getBoundingClientRect();
+        const box = document.querySelector('.composer__box').getBoundingClientRect();
+        const area = conversation.getBoundingClientRect();
         return {
-          overlap: rect('.project').bottom - rect('.composer__box').top,
-          cut: rect('.project').top - rect('.bar').bottom,
-          markWidth: rect('.quiet-mark').width,
+          centeredX: Math.abs((box.left + box.right) / 2 - (area.left + area.right) / 2),
+          centeredY: Math.abs((box.top + box.bottom) / 2 - (area.top + area.bottom) / 2),
+          areaHeight: area.height,
         };
       });
-      expect(layout.overlap, JSON.stringify(layout)).toBeLessThanOrEqual(0);
-      expect(layout.cut).toBeGreaterThanOrEqual(-1);
-      expect(layout.markWidth).toBeGreaterThanOrEqual(60);
+      expect(layout.centeredX).toBeLessThanOrEqual(2);
+      expect(layout.centeredY).toBeLessThan(layout.areaHeight * 0.2);
     }
   }
   await resize(app, page, 1440, 920);
@@ -205,7 +213,16 @@ try {
     clipboardData.setData('text/plain', value);
     target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   }, text);
-  await page.locator('#find-code').click();
+  await page.locator('#input').click();
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#palette')).toBeVisible();
+  await shot('command-palette');
+  await page.keyboard.press('Escape');
+  await runPalette('/theme');
+  await expect(page.locator('[data-icard-key="setting-theme"]')).toBeVisible();
+  await shot('inline-theme');
+  await page.keyboard.press('Escape');
+  await runPalette('/find');
   // Resizing the sheet can move a result under a stationary pointer and select it.
   await page.mouse.move(0, 0);
   await paste(search, trace);
@@ -230,7 +247,7 @@ try {
   await pasted.press('Shift+Enter');
   await expect(page.locator('#input')).toHaveValue('@feiyu/agent.py:' + useLine + ' ');
   await page.locator('#input').fill('');
-  await page.locator('#find-code').click();
+  await page.locator('#input').press('Control+p');
   await paste(search, 'one\n' + 'line '.repeat(3000) + '\n' + trace);
   await expect(pasted).toHaveValue(/ValueError: Unknown model$/);
   await expect(page.getByText('内容过长，已保留开头和结尾')).toBeVisible();
@@ -245,7 +262,8 @@ try {
   await page.getByRole('button', { name: '收起文件面板' }).click();
   await resize(app, page, 1440, 920);
   await page.locator('#input').fill('检查');
-  await page.locator('#find-code').click();
+  await page.locator('#input').press('End');
+  await page.keyboard.press('Control+p');
   await search.fill('test_agent.py');
   await expect(page.locator('#candidate-0 small')).toHaveText('tests/test_agent.py');
   await search.press('Shift+Enter');
@@ -253,28 +271,30 @@ try {
   await page.locator('#input').fill('');
   await expect(page.locator('#connections')).toHaveCount(0);
   await page.locator('#model').click();
-  await page.getByRole('button', {name:'管理模型与订阅…'}).click();
-  const settings = page.locator('#shelf');
-  const modelTab = settings.getByRole('tab', {name:'模型与订阅'});
-  await expect(modelTab).toHaveAttribute('aria-selected', 'true');
-  const section = name => settings.locator('#shelf-list').getByRole('button', {name, exact:true});
+  await page.getByRole('button', {name:'管理模型…'}).click();
+  const settings = page.locator('[data-icard-key="models"]');
+  await expect(settings).toBeVisible();
+  await expect(settings.locator('.icard__title')).toHaveText('模型与接入');
   const source = name => settings.getByRole('tab', {name, exact:true});
-  await expect(settings.locator('#shelf-list button')).toHaveCount(2);
-  await expect(settings.locator('#shelf-find')).toBeHidden();
   await expect(page.getByRole('heading', {name:'我的模型'})).toBeVisible();
-  await settings.getByRole('tab', {name:/技能/}).click();
-  await settings.locator('#shelf-find').fill('筛选值');
-  await settings.getByRole('tab', {name:'通用'}).click();
-  await expect(settings.locator('#shelf-find')).toBeHidden();
-  await modelTab.click();
-  await expect(settings.locator('#shelf-find')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await runPalette('/skills');
+  const skillsCard = page.locator('[data-icard-key="catalog-skills"]');
+  await expect(skillsCard.locator('.icard__title')).toHaveText('技能');
+  await skillsCard.locator('.icard__search').fill('筛选值');
+  await skillsCard.locator('.icard__close').click();
+  await expect(skillsCard).toHaveCount(0);
+  await runPalette('/models');
+  await expect(settings).toBeVisible();
   await source('ChatGPT 账户').click();
   await expect(page.getByText('Continue with ChatGPT')).toBeVisible();
   await shot('subscriptions');
   await source('国内编程套餐').click();
   await expect(page.getByLabel('套餐密钥')).toBeVisible();
   await shot('plans');
-  await section('官方客户端').click();
+  await page.keyboard.press('Escape');
+  await runPalette('/clients');
+  await expect(settings.locator('.icard__title')).toHaveText('官方客户端');
   await expect(page.locator('.client-list .provider-row')).toHaveCount(5);
   await shot('clients');
   if (process.platform !== 'win32') {
@@ -309,7 +329,8 @@ try {
     await page.getByRole('button', {name:'确认结束',exact:true}).click();
     await page.getByTitle('返回客户端列表').click();
   }
-  await section('模型与订阅').click();
+  await page.keyboard.press('Escape');
+  await runPalette('/models');
   await source('国内编程套餐').click();
   const key = page.getByLabel('套餐密钥');
   const plan = page.locator('.plan-form select');
@@ -329,25 +350,22 @@ try {
   await page.getByTitle('移除 离线测试').click();
   await page.getByRole('button', { name:'确认移除', exact:true }).click();
   await expect(planRow).toHaveCount(0);
-  const pass = page.locator('#pass-stage');
+  const pass = page.locator('[data-icard-key="pass"]');
   const passLink = settings.getByRole('button', {name:'Biscuit 订阅', exact:true});
-  const sidebarPass = page.locator('#open-pass');
-  const tiers = pass.getByRole('article');
+  const tiers = pass.locator('.pass-tier');
   const buy = name => tiers.filter({has:page.getByRole('heading', {name, exact:true})})
     .getByRole('button', {name:'立即订阅', exact:true});
   const disclosure = pass.getByText('已有网页端兑换码或换机导入？', {exact:true});
   const importToken = pass.getByLabel('订阅 Token', {exact:true});
   const selectPass = async ({ reveal = false } = {}) => {
-    await sidebarPass.click();
+    if (await settings.isVisible()) await settings.locator('.icard__close').click();
+    await runPalette('/pass');
     await expect(pass).toBeVisible();
-    await expect(settings).toBeHidden();
-    await expect(page.locator('#conversation')).toBeHidden();
-    if (!reveal) await expect(pass.getByRole('heading', {name:'Biscuit 订阅', exact:true})).toBeFocused();
+    if (!reveal) await expect(pass.locator('.icard__title')).toHaveText('Biscuit 订阅');
   };
   await passLink.click();
   await expect(pass).toBeVisible();
-  await expect(settings).toBeHidden();
-  await pass.getByRole('button', {name:'回到对话'}).click();
+  await pass.locator('.icard__close').click();
   await expect(page.locator('#input')).toBeFocused();
   await selectPass();
   await expect(tiers.getByRole('heading')).toHaveText(['Starter', 'Pro', 'Max']);
@@ -360,31 +378,25 @@ try {
       await page.evaluate(value => setTheme(value), theme);
       await shot(theme + '-pass-tiers-' + width);
       const boxes = await tiers.evaluateAll(cards => {
-        const stage = document.querySelector('.pass-stage__scroll');
-        return { contentWidth: stage.scrollWidth, stageWidth: stage.clientWidth,
+        const sheet = document.querySelector('#sheet');
+        return { contentWidth: sheet.scrollWidth, stageWidth: sheet.clientWidth,
           cards: cards.map(card => {
             const { left, right, top, bottom } = card.getBoundingClientRect();
             return { left, right, top, bottom };
           }) };
       });
-      expect(boxes.contentWidth).toBe(boxes.stageWidth);
+      expect(boxes.contentWidth).toBeLessThanOrEqual(boxes.stageWidth + 1);
       const [starter, pro, max] = boxes.cards;
       expect(max.right).toBeLessThanOrEqual(width);
-      if (width === 1440) {
-        expect([pro.top, max.top]).toEqual([starter.top, starter.top]);
-        expect(pro.left).toBeGreaterThan(starter.right);
-        expect(max.left).toBeGreaterThan(pro.right);
-      } else {
-        expect([pro.left, max.left]).toEqual([starter.left, starter.left]);
-        expect(pro.top).toBeGreaterThan(starter.bottom);
-        expect(max.top).toBeGreaterThan(pro.bottom);
-      }
+      expect([pro.top, max.top]).toEqual([starter.top, starter.top]);
+      expect(pro.left).toBeGreaterThan(starter.right);
+      expect(max.left).toBeGreaterThan(pro.right);
     }
   }
   await resize(app, page, 1440, 920);
   await page.evaluate(() => setTheme('light'));
   await page.keyboard.press('Escape');
-  await expect(pass).toBeHidden();
+  await expect(pass).toHaveCount(0);
   await expect(page.locator('#input')).toBeFocused();
   await selectPass();
   await expect(importToken).toBeHidden();
@@ -394,7 +406,7 @@ try {
   await pass.getByLabel('网关地址').fill(fixture.url);
   await importToken.fill(gatewayToken);
   await pass.getByRole('button', {name:'读取模型与额度'}).click();
-  const passReveal = page.getByRole('dialog', {name:'Biscuit Pass 已领取'});
+  const passReveal = page.locator('.pass-reveal--inline');
   await expect(passReveal).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(passReveal).toHaveCount(0);
@@ -417,7 +429,9 @@ try {
   await pass.getByRole('button', {name:'刷新额度与模型'}).click();
   await expect(quota).toContainText('$7.50');
   await page.keyboard.press('Control+k');
-  await expect(pass).toBeHidden();
+  await expect(page.locator('#palette')).toBeVisible();
+  await page.locator('#palette [role=option]').filter({ hasText: '/models' }).first().click();
+  await expect(settings).toBeVisible();
   const gatewayRow = settings.locator('.saved-row').filter({hasText:'openai/gpt-fixture'});
   const claudeRow = settings.locator('.saved-row').filter({hasText:'anthropic/claude-fixture'});
   await expect(claudeRow.locator('.using')).toHaveText('使用中');
@@ -465,6 +479,8 @@ try {
   await expect(page.locator('#input')).toBeFocused();
   expect(await pending()).toEqual(beforeClose);
   await page.keyboard.press('Control+k');
+  await expect(page.locator('#palette')).toBeVisible();
+  await page.locator('#palette [role=option]').filter({ hasText: '/models' }).first().click();
   await expect(settings).toBeVisible();
   await passLink.click();
   await expect(waiting('等待付款确认…')).toBeVisible();
@@ -523,8 +539,7 @@ try {
   await expect(page.locator('body')).not.toContainText(checkoutToken);
   await passReveal.getByRole('button', {name:'开始使用'}).click();
   await expect(passReveal).toHaveCount(0);
-  await expect(pass).toBeHidden();
-  await expect(settings).toBeHidden();
+  await expect(pass).toHaveCount(0);
   await expect(page.locator('#input')).toBeFocused();
   await selectPass();
   await expect(quota).toContainText('$11.00');
@@ -537,6 +552,9 @@ try {
   await expect(quota).toContainText('$11.00');
   await expect(claude).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Control+k');
+  await expect(page.locator('#palette')).toBeVisible();
+  await page.locator('#palette [role=option]').filter({ hasText: '/models' }).first().click();
+  await expect(settings).toBeVisible();
   await removeModel(gatewayRow);
   await removeModel(claudeRow);
   await page.getByRole('button', {name:'编辑模型 本地模型'}).click();
@@ -549,7 +567,7 @@ try {
   await expect(page.locator('#input')).toBeFocused();
   await page.locator('#model').click();
   await expect(page.locator('#model-options')).toContainText('本地模型');
-  await page.getByRole('button', {name:'管理模型与订阅…'}).click();
+  await page.getByRole('button', {name:'管理模型…'}).click();
   await expect(passLink).toBeVisible();
   await expect(settings.getByLabel('网关地址')).toHaveCount(0);
   await page.keyboard.press('Escape');

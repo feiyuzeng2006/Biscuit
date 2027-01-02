@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, nativeTheme, net } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, Notification, Menu, nativeTheme, net, protocol, screen } from 'electron';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
+import { constraints, dialogWidth, compactHeight, fitDialog, workArea } from './dialog-bounds.mjs';
 import { AgentProcess, resolveBackend } from './agent.mjs';
 import { ReportWriter } from './reports.mjs';
 import { ClientSessions } from './clients.mjs';
@@ -78,6 +79,8 @@ async function applyUpdate() {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const rendererURL = pathToFileURL(path.resolve(here, '../dist/index.html')).href;
+const visualHost = 'biscuit-widget://host/';
+protocol.registerSchemesAsPrivileged([{ scheme: 'biscuit-widget', privileges: { standard: true, secure: true } }]);
 const require = createRequire(import.meta.url);
 const clients = new ClientSessions((...args) => require('node-pty').spawn(...args),
   event => emit('feiyu://client', event));
@@ -158,8 +161,7 @@ ipcMain.handle('feiyu:directory', async event => {
   const result = await dialog.showOpenDialog(win, { title: '选择工作台', properties: ['openDirectory'] });
   return result.canceled ? null : result.filePaths[0];
 });
-const windowsOverlay = process.platform === 'win32' &&
-  typeof BrowserWindow.prototype.setTitleBarOverlay === 'function';
+const windowsOverlay = false;
 let overlayDark, overlayStyle;
 function titleOverlay(dark, height) {
   return { color: dark ? '#141517' : '#FFFFFF', symbolColor: dark ? '#F5F5F7' : '#191A1D', height };
@@ -174,6 +176,41 @@ function refreshTitleOverlay() {
     win.setTitleBarOverlay(titleOverlay(dark, height));
   }
 }
+let dialogDir;
+let requestedSize;
+let lastApplied;
+let moveTimer;
+
+function fitWindow(request, reposition = false) {
+  if (!win || win.isDestroyed() || win.isMinimized() || win.isMaximized() || win.isFullScreen()) return;
+  const current = win.getBounds();
+  const wide = current.width > dialogWidth + 48;
+  if (wide && !request?.force && !reposition) return;
+  const area = workArea(screen.getDisplayMatching(current)) || workArea(screen.getPrimaryDisplay());
+  if (!area) {
+    if (request && Number.isFinite(request.width) && Number.isFinite(request.height)) {
+      win.setContentSize(Math.round(request.width), Math.round(request.height));
+    }
+    return;
+  }
+  const { minWidth, minHeight } = constraints(area);
+  const [oldWidth, oldHeight] = win.getMinimumSize();
+  if (oldWidth !== minWidth || oldHeight !== minHeight) win.setMinimumSize(minWidth, minHeight);
+
+  if (request) requestedSize = { width: Number(request.width), height: Number(request.height), force: request.force === true };
+  const size = reposition && wide ? { ...current, force: true } : requestedSize || current;
+  const compact = current.height <= compactHeight + 28;
+  const { dir, ...bounds } = fitDialog(current, size, area, compact ? undefined : dialogDir);
+  if (Object.keys(bounds).some(key => current[key] !== bounds[key])) {
+    lastApplied = bounds;
+    win.setBounds(bounds, false);
+    lastApplied = win.getBounds();
+  }
+  if (dir !== dialogDir) emit('feiyu://dialog-dir', dir);
+  dialogDir = dir;
+  return { ...win.getBounds(), dir };
+}
+
 ipcMain.handle('feiyu:window', (event, action) => {
   trusted(event);
   if (action === 'minimize') win.minimize();
@@ -186,6 +223,7 @@ ipcMain.handle('feiyu:command', async (event, command, args = {}) => {
     case 'title_theme':
       if (typeof args.dark === 'boolean') { overlayDark = args.dark; refreshTitleOverlay(); }
       return;
+    case 'resize_dialog': return fitWindow(args || {}) || { dir: dialogDir };
     case 'update_state': return updateState;
     case 'prepare_update': return prepareUpdate(args.latest, args.freeMirror);
     case 'apply_update': return applyUpdate();
@@ -269,18 +307,58 @@ ipcMain.handle('feiyu:command', async (event, command, args = {}) => {
 
 app.whenReady().then(async () => {
 await clearOldUpdates();
+const visualDocument = await fsp.readFile(path.join(here, 'visual-host.html'));
+protocol.handle('biscuit-widget', request => request.url === visualHost && request.method === 'GET'
+  ? new Response(visualDocument, { headers: {
+    'Content-Type': 'text/html; charset=utf-8',
+    'X-DNS-Prefetch-Control': 'off',
+  } })
+  : new Response(null, { status: 404 }));
 lastFile = path.join(app.getPath('userData'), 'workspace.json');
 options.workspace = pickWorkspace({ given: options.workspace, cwd: process.cwd(), home: os.homedir(), last: readLast(lastFile) });
 Menu.setApplicationMenu(null);
+const primary = screen.getPrimaryDisplay();
+const work = workArea(primary) || { x: 0, y: 0, width: dialogWidth + 24, height: compactHeight + 24 };
+const { minWidth, minHeight } = constraints(work);
+const start = fitDialog({
+  x: work.x + (work.width - dialogWidth) / 2,
+  y: work.y + work.height * 0.66 - compactHeight / 2,
+  width: dialogWidth, height: compactHeight,
+}, {}, work);
+dialogDir = start.dir;
 win = new BrowserWindow({
-  title: 'Biscuit', width: 1440, height: 920, minWidth: 800, minHeight: 560,
-  ...(windowsOverlay
-    ? { titleBarStyle: 'hidden', titleBarOverlay: titleOverlay(nativeTheme.shouldUseDarkColors, 44) }
-    : { frame: process.platform === 'win32' }),
-  backgroundColor: nativeTheme.shouldUseDarkColors ? '#141517' : '#FFFFFF', show: false,
+  title: 'Biscuit',
+  x: start.x, y: start.y, width: start.width, height: start.height,
+  minWidth, minHeight,
+  frame: false,
+  transparent: true,
+  hasShadow: false,
+  backgroundColor: '#00000000',
+  show: false,
   icon: path.join(here, '../dist/icon.png'),
   webPreferences: { preload: path.join(here, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true },
 });
+if (!workArea(primary)) win.setContentSize(start.width, start.height);
+function refitAfterMove() {
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => fitWindow(null, true), 140);
+}
+function onBoundsChanged() {
+  const current = win.getBounds();
+  if (lastApplied && ['x', 'y', 'width', 'height'].every(k => Math.abs(current[k] - lastApplied[k]) <= 1)) return;
+  lastApplied = null;
+  refitAfterMove();
+}
+win.on('move', onBoundsChanged);
+win.on('resized', onBoundsChanged);
+const displayEvents = ['display-added', 'display-removed', 'display-metrics-changed'];
+for (const event of displayEvents) screen.on(event, refitAfterMove);
+for (const event of ['restore', 'unmaximize', 'leave-full-screen']) win.on(event, refitAfterMove);
+win.once('closed', () => {
+  clearTimeout(moveTimer);
+  for (const event of displayEvents) screen.off(event, refitAfterMove);
+});
+win.webContents.on('did-finish-load', () => emit('feiyu://dialog-dir', dialogDir));
 for (const [event, visible] of [['hide', false], ['minimize', false], ['show', true], ['restore', true]]) {
   win.on(event, () => emit('feiyu://window-visible', visible));
 }
@@ -288,9 +366,22 @@ win.on('resize', refreshTitleOverlay);
 win.on('maximize', () => emit('feiyu://window-maximized', true));
 win.on('unmaximize', () => emit('feiyu://window-maximized', false));
 win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-win.webContents.on('will-frame-navigate', event => event.preventDefault());
+win.webContents.on('will-frame-navigate', event => {
+  const { frame, initiator, url, isMainFrame } = event;
+  const main = win.webContents.mainFrame;
+  if (!isMainFrame && frame?.parent === main && initiator === main && url === visualHost) return;
+  if (!isMainFrame && frame?.parent?.url === visualHost && initiator === frame.parent && url === 'about:srcdoc') return;
+  event.preventDefault();
+});
 win.webContents.on('will-redirect', event => event.preventDefault());
 win.webContents.on('will-attach-webview', event => event.preventDefault());
+// The workbench uses IPC for network operations. Block any Chromium renderer egress as well.
+const rendererId = win.webContents.id;
+win.webContents.session.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+  (details, callback) => callback({ cancel: details.webContentsId === rendererId }));
+win.webContents.session.on('will-download', (event, _item, contents) => {
+  if (contents?.id === rendererId) event.preventDefault();
+});
 win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
 win.webContents.session.setPermissionCheckHandler(() => false);
 // The page paints before the window is mapped (ready-to-show waits for that), and

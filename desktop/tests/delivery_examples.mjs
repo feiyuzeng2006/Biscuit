@@ -37,7 +37,7 @@ async function home(index) {
     await page.evaluate((dir) => goDesk(dir), suites[index]);
   }
   await expect(page.locator('.project h1')).toHaveText(path.basename(suites[index]), { timeout: 15000 });
-  await page.locator('#open-delivery').click();
+  await page.keyboard.press('Control+Shift+Y');
   await expect(dialog()).toContainText('团队预览 · 未计费');
 }
 async function review(file) {

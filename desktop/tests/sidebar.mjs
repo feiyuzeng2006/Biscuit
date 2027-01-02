@@ -47,6 +47,7 @@ async function launch(resume = false) {
   page.on('pageerror', error => errors.push(error.message));
   await expect(page.locator('#startup')).toHaveCount(0, { timeout: 15000 });
   await expect(page.locator('#s-ver')).not.toHaveText('—', { timeout: 15000 });
+  if (await page.locator('body').getAttribute('data-side') !== 'on') await page.keyboard.press('Control+b');
   expect(await page.evaluate(() => window.feiyuDesktop.core.invoke('shown'))).toBe(true);
 }
 const button = (name, scope = page) => scope.getByRole('button', { name, exact: true });

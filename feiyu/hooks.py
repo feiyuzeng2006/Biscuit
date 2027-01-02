@@ -38,6 +38,7 @@ _DIR = os.path.join(
 GLOBAL = os.path.join(_DIR, "hooks.json")
 TRUST = os.path.join(_DIR, "trusted-hooks.json")
 VERIFY_TRUST = os.path.join(_DIR, "trusted-verify.json")
+AUTOVERIFY_TRUST = os.path.join(_DIR, "trusted-autoverify.json")
 PROJECT = os.path.join(".feiyu", "hooks.json")
 
 DEFAULT_TIMEOUT = 60
@@ -103,6 +104,37 @@ def allow_verify(workspace, source: str, text: str, command: str, approve=None) 
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(temporary, VERIFY_TRUST)
+    except OSError:
+        pass
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
+    return True
+
+
+def allow_autoverify(workspace, source: str, text: str, command: str, approve=None) -> bool:
+    """Content-bound per-workspace trust for auto-discovered verification commands."""
+    fingerprint = hashlib.sha256(json.dumps([source, text, command],
+                                            ensure_ascii=False).encode()).hexdigest()
+    data = _read(AUTOVERIFY_TRUST)
+    ws_key = os.path.realpath(workspace)
+    entry_key = f"{source}\0{command}"
+    bucket = data.get(ws_key)
+    if isinstance(bucket, dict) and bucket.get(entry_key) == fingerprint:
+        return True
+    if approve is None or not approve(source, command):
+        return False
+    if not isinstance(bucket, dict):
+        bucket = {}
+    bucket[entry_key] = fingerprint
+    data[ws_key] = bucket
+    temporary = None
+    try:
+        files.private_dir(os.path.dirname(AUTOVERIFY_TRUST))
+        fd, temporary = tempfile.mkstemp(prefix=".autoverify-trust-", dir=os.path.dirname(AUTOVERIFY_TRUST))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(temporary, AUTOVERIFY_TRUST)
     except OSError:
         pass
     finally:

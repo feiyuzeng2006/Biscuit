@@ -51,9 +51,9 @@ try {
   page.on('request', request => { if (/^https?:/.test(request.url())) errors.push('remote request'); });
   await expect(page.locator('#startup')).toHaveCount(0, {timeout:15000});
   await expect(page.locator('#desk-path')).toHaveAttribute('title', root);
-  await expect(page.locator('.quiet-mark')).toBeVisible();
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
+  await expect(page.locator('body')).toHaveAttribute('data-side', 'off');
   await expect(page.locator('#model')).toHaveText('连接模型');
-  await expect(page.locator('#side-status')).toContainText('待连接模型');
   await expect(page.locator('.map-path')).toHaveCount(0);
   for (const name of ['dark', 'light']) {
     await page.evaluate(value => setTheme(value), name);
@@ -64,12 +64,18 @@ try {
   await page.locator('#input').press('Control+p');
   await expect(page.getByRole('button',{name:'选择项目文件夹'})).toBeVisible();
   await page.keyboard.press('Escape');
-  await page.locator('.start-actions').getByRole('button', {name:'模型与订阅'}).click();
-  await expect(page.locator('#shelf')).toBeVisible();
-  await expect(page.getByRole('tab', {name:'模型与订阅'})).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#nav-shelf')).toHaveCount(0);
+  await expect(page.locator('#find-code')).toHaveCount(0);
+  await expect(page.locator('#open-delivery')).toHaveCount(0);
+  await expect(page.locator('#shelf')).toHaveCount(0);
+  await expect(page.locator('#cmd-sheet')).toHaveCount(0);
+  await expect(page.locator('#pass-stage')).toHaveCount(0);
+  await page.locator('#input').fill('/models');
+  await page.locator('#palette [role=option]').filter({ hasText: '/models' }).first().click();
+  await expect(page.locator('[data-icard-key="models"]')).toBeVisible();
+  await expect(page.locator('[data-icard-key="models"] .icard__title')).toHaveText('模型与接入');
   await page.getByRole('tab', {name:'ChatGPT 账户', exact:true}).click();
   await expect(page.getByRole('heading', {name:'我的模型'})).toBeVisible();
-  await expect(page.locator('#shelf-find')).toBeHidden();
   const account = page.getByRole('button', {name:'Continue with ChatGPT'});
   await expect(account).toBeEnabled();
   for (const name of ['dark', 'light']) {

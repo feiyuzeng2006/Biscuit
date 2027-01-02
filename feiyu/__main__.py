@@ -375,6 +375,18 @@ def main() -> int:
                 print(_effort(agent, arg))
             elif cmd == "/theme":
                 print(_theme(arg))
+            elif cmd == "/visual":
+                from . import visual_answer
+                if arg in ("auto", "off"):
+                    enabled.set_on("tools", visual_answer.NAME, arg == "auto")
+                    agent.apply_toggles()
+                print(ui.notice("桌面视觉回答 · %s（/visual auto 或 /visual off）" % visual_answer.mode()))
+            elif cmd == "/evolve":
+                from . import rsi
+                snapshot = rsi.summary(str(workspace))
+                print(ui.notice("已记录 %d 轮，近期技能提案 %d 项，代码提案 %d 项。请在桌面端输入 /evolve 查看详情和评测。"
+                                % (snapshot["telemetry"]["total_turns"], len(snapshot["skill_proposals"]),
+                                   len(snapshot["code_proposals"]))))
             elif cmd == "/verify":
                 print(_verify(agent, arg))
             elif cmd == "/review":
@@ -1027,19 +1039,19 @@ def _review(agent: Feiyu, arg: str) -> str:
 def _verify(agent: Feiyu, arg: str) -> str:
     if arg in ("off", "关"):
         agent.verify = ""
-        return ui.notice("已关掉自动校验")
+        return ui.notice("已清空附加校验命令（内置三层自动验证器默认锁定开启，不可关闭）")
     if arg:
         agent.verify = arg
-        return ui.notice("改完代码会自动跑：" + arg)
+        return ui.notice("已设置附加校验命令：" + arg + "（与内置三层自动验证器一同执行）")
     if not agent.verify:
         return ui.notice(
-            "没有配校验命令 在 %s 里单起一行写 `verify: npm test`，"
-            "或者 /verify <命令> 临时设一个 改完代码就会自动跑，不过就把报错交给它自己修 "
+            "内置三层自动验证器（静态构建 · 运行时冒烟 · 独立意图盲审）已默认锁定开启，不可关闭。"
+            "如需叠加自定义命令，可在 %s 里写 `verify: npm test` 或运行 /verify <命令> "
             % (agent.context_file or "、".join(CONTEXT_FILES)))
     state = {True: "上次通过", False: "上次没过", None: "还没跑过"}[agent.verified_ok]
     if agent._verify_project and agent._verify_decision is not True:
         state = "未启用，项目命令需要信任确认；/context 重新确认"
-    return ui.notice("当前校验命令：%s（%s） /verify off 关掉" % (agent.verify, state))
+    return ui.notice("内置三层自动验证器：锁定开启 · 当前校验命令（附加）：%s（%s） /verify off 仅清空附加命令" % (agent.verify, state))
 
 
 _SANDBOX_DESC = {

@@ -34,6 +34,7 @@ import queue
 from pathlib import Path
 import sys
 import threading
+import time
 import _thread
 
 from . import agent as agent_mod
@@ -41,8 +42,9 @@ from . import bots as bots_mod
 from . import enabled, events, keys, memory, permissions, profiles as profiles_mod
 from . import mentions as mentions_mod
 from . import providers
+from . import rsi as rsi_mod
 from . import session as session_mod
-from . import skills as skills_mod, tools as tools_mod, ui
+from . import skills as skills_mod, tools as tools_mod, ui, visual_answer
 from . import __version__
 
 # 等一个回话最多等这么久 网页关掉了、用户走开了，不能让 agent 永远挂在那儿
@@ -181,6 +183,8 @@ class Server:
         self.proto = proto
         self._status_lock = threading.Lock()
         self._map_lock = threading.Lock()
+        self._rsi_lock = threading.Lock()
+        self._turn_rsi = None
         self._pending_maps = {}
         self._mapping = False
         self.inbox: queue.Queue = queue.Queue()
@@ -355,7 +359,7 @@ class Server:
         self.agent.session_id = sid
         self.proto.send("cleared")
         self.proto.send("opened", id=sid, about=session_mod.describe(saved),
-                        history=history_view(self.agent))
+                        history=history_view(self.agent), visual_mode=visual_answer.mode())
         self.push_sessions()
         self.push_status()
 
@@ -378,6 +382,8 @@ class Server:
         tools = []
         for spec in tools_mod.TOOL_SCHEMAS:
             name = spec["name"]
+            if name == visual_answer.NAME:  # 设置 → 通用 owns this preference.
+                continue
             if name == "image_generate" and not has_image:
                 # 没配出图接口它压根不存在，摆一个永远打不开的开关只会让人以为坏了
                 continue
@@ -426,6 +432,9 @@ class Server:
         enabled.set_on(plural, name, value)
         # 写盘之后当场重挂工具表、重拼系统提示 —— 少这一步就是"按了没反应"
         self.agent.apply_toggles()
+        if plural == "tools" and name == visual_answer.NAME:
+            self.push_settings()
+            return
         self.push_catalog()
         self.push_status()
         self.push_help()
@@ -450,6 +459,7 @@ class Server:
             "/mode": list(agent_mod.MODE_ORDER),
             "/style": list(agent_mod.STYLES),
             "/effort": list(providers.EFFORTS) + ["关"],
+            "/visual": ["auto", "off"],
             "/model": models,
             "/helper": models + ["off"],
             "/profile": [p.name for p in profiles_mod.load()] + ["off"],
@@ -734,7 +744,7 @@ class Server:
     def push_settings(self) -> None:
         """设置那一页要的东西
 
-        **只出当前值和可选项，改动一律回头走斜杠命令**（见 `_dispatch`）——
+        **只出当前值和可选项，改动走斜杠命令或工具开关**（见 `_dispatch` 和 `toggle`）——
         界面上按一下和在终端敲 `/mode auto` 走的是同一条代码，
         不另写一套"设置怎么保存"。这是 Hermes DESIGN.md 那条
         「One action, one home」在这儿的落法。
@@ -752,6 +762,7 @@ class Server:
                         style=agent.style,
                         styles=[{"key": k, "label": v[0]}
                                 for k, v in agent_mod.STYLES.items()],
+                        visual_mode=visual_answer.mode(),
                         helper=agent.helper or "",
                         models=list(keys.load()),
                         model=agent.name or "",
@@ -867,6 +878,19 @@ class Server:
         elif head == "/effort":
             self._say(cli._effort(agent, rest))
             self.push_settings()
+        elif head == "/visual":
+            want = rest.strip().lower()
+            if not want:
+                now = "自动" if visual_answer.mode() == "auto" else "仅纯文本"
+                self.proto.send("note", level="notice", text=f"当前视觉回答：{now}（可用 /visual auto 或 /visual off）")
+            elif want in ("auto", "on", "自动"):
+                self.toggle("tool", visual_answer.NAME, True)
+                self.proto.send("note", level="notice", text="视觉回答已切到自动")
+            elif want in ("off", "simple", "plain", "关", "关闭", "仅纯文本"):
+                self.toggle("tool", visual_answer.NAME, False)
+                self.proto.send("note", level="notice", text="视觉回答已切到仅纯文本")
+            else:
+                self.proto.send("note", level="error", text="用法：/visual auto 或 /visual off")
         elif head == "/compact":
             self._say(cli._compact(agent))
         elif head == "/undo":
@@ -895,6 +919,8 @@ class Server:
         elif head == "/verify":
             self._say(cli._verify(agent, rest))
             self.push_settings()
+        elif head == "/evolve":
+            self._handle_evolve_slash(rest)
         elif head == "/helper":
             self._say(cli._helper(agent, rest))
             self.push_settings()
@@ -917,18 +943,23 @@ class Server:
             if self.trusted:
                 # 桌面端不用终端也加得上 —— 指着终端说话会把第一次用的人带偏
                 self.proto.send("note", level="error", act="models",
-                                text="还没有模型。到「设置 → 模型」里加一条：选个接口、贴上 key 就能用")
+                                text="还没有模型。输入 /models 或点下方「连接模型」打开模型设置。")
             else:
                 self.proto.send("note", level="error",
                                 text="还没有模型，先在终端里 feiyu 起来用 /key add 添加一条")
             return
         self.busy = True
+        started_at = time.time()
+        cost_before = self.agent.cost or 0.0
+        aborted = False
+        self._turn_rsi = {"tools": [], "tool_errors": [], "skills": [], "verify_passed": None}
         self.proto.send("turn_start", text=text)
         self.push_status()
         try:
             self.agent.send(text)
         except KeyboardInterrupt:
             # 0.12.0 的不变量：历史已经在 send() 的 finally 里补齐了
+            aborted = True
             self.proto.send("note", level="warn", text="已中断")
         except Exception as exc:              # agent 挂了也不能把服务带走
             # **接口报错要翻成人话，两个前端一视同仁。** 0.26.0 给终端加过
@@ -940,6 +971,24 @@ class Server:
                             text=(hint + "\n\n" if hint else "") +
                                  "%s: %s" % (type(exc).__name__, exc))
         finally:
+            turn_rsi = self._turn_rsi
+            self._turn_rsi = None
+            try:
+                if turn_rsi is not None:
+                    cost_after = self.agent.cost or cost_before
+                    rsi_mod.record_turn(
+                        str(self.workspace),
+                        prompt=text,
+                        tools=turn_rsi["tools"],
+                        tool_errors=turn_rsi["tool_errors"],
+                        skills_used=turn_rsi["skills"],
+                        verify_passed=turn_rsi["verify_passed"],
+                        duration_s=time.time() - started_at,
+                        cost=max(0.0, float(cost_after) - float(cost_before)),
+                        aborted=aborted,
+                    )
+            except Exception:
+                pass
             self.busy = False
             # 一轮跑完顺手去问一次余额（后台线程，不挡这里）——
             # 用户要的就是"每次用完能同步"
@@ -948,6 +997,142 @@ class Server:
             self.push_status()
             # 新对话的第一轮跑完才有标题，侧边栏得跟着变
             self.push_sessions()
+
+    def on_event(self, kind: str, payload: dict) -> None:
+        turn_rsi = self._turn_rsi
+        if turn_rsi is not None:
+            try:
+                if kind == "tool_start":
+                    name = str(payload.get("tool") or payload.get("name") or "")
+                    if name:
+                        turn_rsi["tools"].append(name)
+                    if name == "skill":
+                        sk = str((payload.get("args") or {}).get("name") or payload.get("target") or "")
+                        if sk:
+                            turn_rsi["skills"].append(sk)
+                elif kind == "tool_end" and payload.get("is_error"):
+                    turn_rsi["tool_errors"].append({
+                        "tool": str(payload.get("tool") or payload.get("name") or ""),
+                        "error": str(payload.get("note") or payload.get("summary") or "tool error"),
+                    })
+                elif kind == "autoverify" and payload.get("state") in ("passed", "failed"):
+                    turn_rsi["verify_passed"] = (payload.get("state") == "passed")
+                elif kind == "note" and isinstance(payload.get("text"), str):
+                    txt = payload["text"]
+                    if "校验通过" in txt:
+                        turn_rsi["verify_passed"] = True
+                    elif "校验失败" in txt or "校验没过" in txt:
+                        turn_rsi["verify_passed"] = False
+            except Exception:
+                pass
+        self.proto.send(kind, **payload)
+
+    def _handle_evolve_slash(self, rest: str) -> None:
+        parts = rest.strip().split(None, 1)
+        sub = parts[0].lower() if parts else ""
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        ws = str(self.workspace)
+        if sub == "reflect":
+            created = rsi_mod.reflect_and_propose_skills(ws, extra_note=arg)
+            self.proto.send("note", level="notice",
+                            text=f"自我反思完成：新生成 {len(created)} 条技能提案。使用 /evolve 查看并审批。")
+        elif sub == "harvest":
+            added = rsi_mod.harvest_eval_cases(ws)
+            self.proto.send("note", level="notice",
+                            text=f"已从历史失败与纠错轨迹沉淀 {len(added)} 条离线评测用例。")
+        elif sub == "eval":
+            if not self.trusted:
+                self.proto.send("note", level="warn", text="离线评测闭环仅限本机桌面端运行。")
+                return
+            res = rsi_mod.run_eval_suite(ws, proposal_id=arg)
+            if not res.get("ok"):
+                self.proto.send("note", level="warn", text=str(res.get("error") or "评测失败"))
+            else:
+                r = res["report"]
+                verdict = "可晋级" if r["promoted"] else "未晋级"
+                self.proto.send("note", level="notice",
+                                text=f"评测完成（{verdict}）：基线 {r['baseline_passed']}/{r['total']} → 候选 {r['candidate_passed']}/{r['total']}（Δ {r['delta']:+.1%}，回归 {len(r['regressions'])}）")
+        else:
+            snap = rsi_mod.summary(ws)
+            tel = snap["telemetry"]
+            self.proto.send(
+                "note",
+                level="notice",
+                text=(
+                    f"Biscuit RSI 自我进化状态：已记录 {tel['total_turns']} 轮轨迹，"
+                    f"待审技能提案 {sum(1 for p in snap['skill_proposals'] if p.get('status') == 'pending')} 条，"
+                    f"隔离代码提案 {len(snap['code_proposals'])} 条，离线评测 {len(snap['evals'])} 条。"
+                    "可用：/evolve reflect [规则]、/evolve harvest、/evolve eval。"
+                ),
+            )
+
+    def _handle_rsi_rpc(self, msg: dict) -> None:
+        ticket = str(msg.get("ticket") or "")[:80]
+        action = str(msg.get("action") or "summary")[:40]
+        ws = str(self.workspace)
+        privileged = {"propose_code", "verify_code", "apply_code", "rollback_code", "discard_code", "run_eval"}
+        if action in privileged and not self.trusted:
+            self.proto.send("rsi", ticket=ticket, action=action, ok=False, error="该操作仅限本机桌面应用使用。")
+            return
+        with self._rsi_lock:
+            try:
+                out: dict = {"ok": True}
+                if action == "summary":
+                    pass
+                elif action == "reflect":
+                    created = rsi_mod.reflect_and_propose_skills(ws, extra_note=str(msg.get("note") or ""))
+                    out["created"] = created
+                elif action == "approve_skill":
+                    out = rsi_mod.approve_skill_proposal(ws, str(msg.get("id") or ""))
+                    if out.get("ok"):
+                        self.agent.load_skills()
+                        self.push_catalog()
+                elif action == "dismiss_skill":
+                    out = rsi_mod.dismiss_skill_proposal(ws, str(msg.get("id") or ""))
+                elif action == "retire_skill":
+                    out = rsi_mod.retire_skill(ws, str(msg.get("name") or ""))
+                    if out.get("ok"):
+                        self.agent.load_skills()
+                        self.push_catalog()
+                elif action == "harvest_evals":
+                    out["added"] = rsi_mod.harvest_eval_cases(ws)
+                elif action == "add_eval":
+                    out = rsi_mod.add_eval_case(
+                        ws,
+                        title=str(msg.get("title") or ""),
+                        check_cmd=str(msg.get("check_cmd") or ""),
+                        prompt=str(msg.get("prompt") or ""),
+                    )
+                elif action == "delete_eval":
+                    out = rsi_mod.delete_eval_case(ws, str(msg.get("id") or ""))
+                elif action == "run_eval":
+                    out = rsi_mod.run_eval_suite(ws, proposal_id=str(msg.get("proposal_id") or ""))
+                elif action == "propose_code":
+                    vcmd = str(msg.get("verify_cmd") or "") or str(getattr(self.agent, "verify", "") or "")
+                    out = rsi_mod.create_code_proposal(
+                        ws,
+                        goal=str(msg.get("goal") or ""),
+                        verify_cmd=vcmd,
+                        patch_text=str(msg.get("patch") or ""),
+                    )
+                elif action == "verify_code":
+                    vcmd = msg.get("verify_cmd")
+                    out = rsi_mod.verify_code_proposal(
+                        ws,
+                        str(msg.get("id") or ""),
+                        verify_cmd=str(vcmd) if vcmd is not None else None,
+                    )
+                elif action == "apply_code":
+                    out = rsi_mod.apply_code_proposal(ws, str(msg.get("id") or ""))
+                elif action == "rollback_code":
+                    out = rsi_mod.rollback_code_proposal(ws, str(msg.get("id") or ""))
+                elif action == "discard_code":
+                    out = rsi_mod.discard_code_proposal(ws, str(msg.get("id") or ""))
+                else:
+                    out = {"ok": False, "error": "未知 RSI 操作：" + action}
+                self.proto.send("rsi", ticket=ticket, action=action, summary=rsi_mod.summary(ws), **out)
+            except Exception as exc:
+                self.proto.send("rsi", ticket=ticket, action=action, ok=False, error=f"{type(exc).__name__}: {exc}")
 
     # ---- 读 stdin 的线程 ----
 
@@ -1124,6 +1309,8 @@ class Server:
             # 改的是工具表和系统提示，跟跑一轮是同一份状态 —— 放主线程做
             self.inbox.put(("toggle", json.dumps(
                 {"kind": msg.get("kind"), "name": msg.get("name"), "on": msg.get("on")})))
+        elif op == "rsi":
+            threading.Thread(target=self._handle_rsi_rpc, args=(msg,), daemon=True).start()
         return True
 
     def start_reader(self) -> None:
@@ -1255,7 +1442,7 @@ def serve(agent, workspace, tracer, resume: bool = False, *, trusted: bool = Fal
     agent.approve_mcp = lambda path, names: server.approve_trust("mcp", path, names)
     agent.approve_skills = lambda folder, names: server.approve_trust("skills", folder, names)
 
-    sink = lambda kind, payload: proto.send(kind, **payload)
+    sink = server.on_event
     # 人看的那些 ANSI 全挪到 stderr，stdout 只剩协议 —— 跟 --json-schema 同一个做法
     with events.frontend(agent, sink), contextlib.redirect_stdout(sys.stderr), contextlib.closing(proto):
         # Startup trust requests also need the reader to receive their replies.
@@ -1277,7 +1464,7 @@ def serve(agent, workspace, tracer, resume: bool = False, *, trusted: bool = Fal
         if saved and agent.restore(saved):
             agent.session_id = sid
             proto.send("resumed", about=session_mod.describe(saved),
-                       history=history_view(agent))
+                       history=history_view(agent), visual_mode=visual_answer.mode())
         else:
             agent.session_id = session_mod.new_id()
         server.push_sessions()
@@ -1285,30 +1472,8 @@ def serve(agent, workspace, tracer, resume: bool = False, *, trusted: bool = Fal
 
 
 def history_view(agent) -> list[dict]:
-    """`--resume` 回来时给网页端一份能画的历史
-
-    **只要人说过的和它说过的**，工具调用和工具返回不回放：那些在终端的 scrollback
-    里是有来龙去脉的，回放到网页上只是一堆没有上下文的碎片
-    两种后端的 messages 结构不通用，所以这儿两种形状都认（照 `transcript()` 那样）
-    """
-    from .providers import _field
-
-    out = []
-    for msg in getattr(agent.backend, "messages", []) or []:
-        role = msg.get("role") if isinstance(msg, dict) else None
-        content = msg.get("content") if isinstance(msg, dict) else None
-        if role == "system" or role == "tool":
-            continue
-        if isinstance(content, str):
-            text = content.strip()
-            if role in ("user", "assistant") and text:
-                out.append({"role": role, "text": text})
-            continue
-        for block in content or []:
-            # user 消息里的 tool_result 块要跳过，它不是人说的话
-            if _field(block, "type") != "text":
-                continue
-            text = (_field(block, "text") or "").strip()
-            if text:
-                out.append({"role": "assistant", "text": text})
-    return out
+    rows = visual_answer.history_rows(getattr(agent.backend, "messages", []))
+    # The compacted transcript opens with the handoff summary and its acknowledgement.
+    rows[2:2] = [{"role": "assistant", "visual": answer}
+                 for answer in getattr(agent, "compacted_visual_answers", ())]
+    return rows

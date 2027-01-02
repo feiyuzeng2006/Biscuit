@@ -220,7 +220,7 @@ async function verifyExpiredAccess() {
 }
 try {
   await launch();
-  await page.locator('#open-delivery').click();
+  await page.keyboard.press('Control+Shift+Y');
   await visible('这次修复');
   if (licenses) await verifyActivation();
   else await visible('团队预览 · 未计费');
@@ -449,7 +449,7 @@ try {
   await app.close();
   app = null;
   await launch();
-  await page.locator('#open-delivery').click();
+  await page.keyboard.press('Control+Shift+Y');
   await expect(page.locator('.dv-ledger > button')).toHaveCount(2);
   await page.locator('.dv-ledger > button').first().click();
   await expect(page.locator('.dv-verdict')).toContainText('待人工确认');

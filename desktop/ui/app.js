@@ -6,13 +6,15 @@ document.body.dataset.platform = DESKTOP?.platform || "";
 const $ = (id) => document.getElementById(id);
 const streamEl = $("stream");
 const conversation = $("conversation");
-const passStage = $("pass-stage");
 const sheetEl = $("sheet");
 const inputEl = $("input");
 const paletteEl = $("palette");
 const modelsEl = $("models");
 const modelPill = $("model");
 const updateThinking = createThinkingControl($("thinking-control"), (...args) => send(...args));
+const visualAnswers = createVisualAnswers(text => {
+  if (online && !pathSwitch) insertComposerDraft(text);
+});
 
 let busy = false;
 let thinkingStatus = {};
@@ -142,49 +144,50 @@ function drawToEnd() {
 const welcome = document.createElement("section");
 welcome.id = "hello";
 let studio;
-function openConnections() {
-  selectShelfTab("models");
-  if (shelfOpen()) drawShelf();
-  else showShelf(true);
-  revealDetail($("shelf-pane"));
-  if (!$("shelf-pane").querySelector(".shelf__back")?.getClientRects().length) {
-    $("shelf-list").querySelector("[aria-current=true] button")?.focus();
-  }
+function openConnections(view = "hub") {
+  openSheet("models", { view });
 }
 function openBiscuitPass() {
   showBiscuitPass(true);
 }
-function passOpen() { return !passStage.hidden; }
+const passPortalHost = document.createElement("div");
+passPortalHost.className = "connection-detail pass-inline";
+
+function passOpen() { return inlineCards.has("pass"); }
 function showBiscuitPass(on) {
-  if (on === passOpen()) return;
-  if (on) {
-    showShelf(false);
-    if (termOn) showTerm(false);
-    if (drawerMode) setSide(false, false);
-    if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
-    closeMenus();
+  if (!on) {
+    closeInlineCard("pass", true);
+    return;
   }
-  conversation.hidden = on;
-  passStage.hidden = !on;
-  studio?.update({ passVisible: on });
-  if (on) {
-    $("open-pass").setAttribute("aria-current", "page");
-    if (online) send({ op: "models" });
-    passStage.querySelector(".pass-stage__scroll").scrollTop = 0;
-    if (passStage.inert) requestAnimationFrame(() => { if (passOpen()) $("pass-title").focus(); });
-    else $("pass-title").focus();
-  } else {
-    $("open-pass").removeAttribute("aria-current");
-    inputEl.focus();
-  }
+  if (drawerMode && document.body.dataset.side === "on") setSide(false, false);
+  if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
+  closeMenus();
+  closeInlineCard("models", false);
+  openInlineCard({
+    key: "pass",
+    cmd: "/pass",
+    title: "Biscuit 订阅",
+    lead: "DeepSeek · Kimi · GLM · Qwen · MiniMax · Grok — 透明美元额度，付款即用，手动续订不自动扣费。",
+    mount(body) {
+      body.append(passPortalHost);
+      studio?.showPass(true);
+      if (online) send({ op: "models" });
+      $("open-pass")?.setAttribute("aria-current", "page");
+    },
+    onClose() {
+      studio?.showPass(false);
+      passPortalHost.remove();
+      $("open-pass")?.removeAttribute("aria-current");
+    },
+  });
 }
-function openNavigator() { studio?.open("find"); }
-$("find-code").onclick = openNavigator;
-$("open-delivery").onclick = () => studio?.open("delivery");
+let savedCaret = null;
+function openNavigator() {
+  savedCaret = document.activeElement === inputEl ? [inputEl.selectionStart, inputEl.selectionEnd] : null;
+  studio?.open("find");
+}
 $("open-pass").onclick = openBiscuitPass;
-$("pass-close").onclick = () => showBiscuitPass(false);
 $("mode").onclick = () => send({ op: "cycle_mode" });
-$("shelf-close").onclick = () => showShelf(false);
 $("plan-hint").querySelector("button").onclick = () => DESKTOP.core.invoke("open_url", {
   url: "https://chatgpt.com/settings/usage"
 }).catch(() => sayOnce("usage", "无法打开 ChatGPT 用量页面"));
@@ -235,16 +238,124 @@ $("side-resizer").addEventListener("pointerdown", (event) => {
   window.addEventListener("pointercancel", up);
 });
 
+const DIALOG_PAD = 24;
+const DIALOG_WIDTH = 720 + DIALOG_PAD;
+let dialogResizeTimer = 0;
+let lastDialogTarget = "";
+let dialogStreamCeiling = 0;
+let dialogGrowDir = "up";
+
+function applyGrowDir(dir) {
+  if (dir !== "up" && dir !== "down") return;
+  if (dialogGrowDir === dir && document.body.dataset.grow === dir) return;
+  dialogGrowDir = dir;
+  document.body.dataset.grow = dir;
+  if (!paletteEl.hidden) positionMenu(paletteEl);
+  if (modelsOpen()) positionMenu(modelsEl);
+}
+document.body.dataset.grow = dialogGrowDir;
+
+function isFloatingMode() {
+  if (!DESKTOP) return false;
+  const sideOn = document.body.dataset.side === "on";
+  const filesOn = document.body.dataset.files === "on";
+  return !sideOn && !filesOn && innerWidth <= DIALOG_WIDTH + 48;
+}
+
+function syncFloatingChrome() {
+  const floating = isFloatingMode();
+  document.body.dataset.floating = floating ? "1" : "0";
+}
+
+function syncDialogWindow(immediate = false, allowShrink = false) {
+  syncFloatingChrome();
+  clearTimeout(dialogResizeTimer);
+  if (!DESKTOP || document.body.dataset.floating !== "1") return;
+  const sideOn = document.body.dataset.side === "on";
+  const filesOn = document.body.dataset.files === "on";
+  if (sideOn || filesOn) return;
+
+  const empty = conversation.hasAttribute("data-welcome");
+  const menuOpen = !paletteEl.hidden || modelsOpen() || $("thinking-control")?.hasAttribute("data-open");
+  const boxH = Math.ceil($("composer")?.getBoundingClientRect().height || 105);
+  const maxH = Math.max(420, Math.min(760, Math.round((window.screen?.availHeight || 900) * 0.78)));
+
+  let targetH;
+  if (termOn) {
+    targetH = Math.min(maxH, boxH + 290 + DIALOG_PAD);
+  } else if (!empty) {
+    const streamH = Math.ceil(streamEl.scrollHeight || 0);
+    const desired = boxH + streamH + DIALOG_PAD + 10;
+    const hasChat = !!streamEl.querySelector(".block--you, .block--say, .block--tool, .block--ask");
+    const floorH = hasChat ? Math.min(maxH, Math.max(440, desired)) : Math.min(maxH, Math.max(260, desired));
+    const nextStreamH = Math.min(maxH, Math.max(floorH, desired));
+    if (!allowShrink && dialogStreamCeiling > 0) {
+      dialogStreamCeiling = Math.max(dialogStreamCeiling, nextStreamH);
+    } else {
+      dialogStreamCeiling = nextStreamH;
+    }
+    targetH = dialogStreamCeiling;
+  } else if (menuOpen) {
+    // Fixed ceiling while browsing / palette so filtering keystrokes never shift or bounce the dialog box.
+    dialogStreamCeiling = 0;
+    targetH = Math.min(maxH, Math.max(436, boxH + 312 + DIALOG_PAD));
+  } else {
+    dialogStreamCeiling = 0;
+    targetH = Math.max(132, boxH + DIALOG_PAD + 4);
+  }
+
+  const key = `${DIALOG_WIDTH}x${targetH}`;
+  if (key === lastDialogTarget) return;
+  const apply = () => {
+    lastDialogTarget = key;
+    DESKTOP.core.invoke("resize_dialog", { width: DIALOG_WIDTH, height: targetH }).then(res => {
+      if (res?.dir) applyGrowDir(res.dir);
+    }).catch(() => {});
+  };
+  const growing = targetH > innerHeight;
+  if (immediate || growing) {
+    apply();
+  } else {
+    // Let CSS exit settle cleanly before shrinking the transparent OS window back down.
+    dialogResizeTimer = setTimeout(apply, 180);
+  }
+}
+
+let stageExtendTimer = 0;
 function syncHello() {
   const empty = !streamEl.querySelector(".block:not(.block--wait)");
+  const wasWelcome = conversation.hasAttribute("data-welcome");
+  const composerEl = $("composer");
+  const beforeTop = (!motion.matches && wasWelcome !== empty && composerEl && document.body.dataset.floating !== "1")
+    ? composerEl.getBoundingClientRect().top : null;
   conversation.toggleAttribute("data-welcome", empty);
+  document.body.dataset.stage = empty ? "prompt" : "stream";
   if (empty && !welcome.isConnected) {
     streamEl.prepend(welcome);
     scrollToTop(0);
   }
   if (!empty) welcome.remove();
   studio?.update({ visible: empty });
-  inputEl.placeholder = empty ? "输入任务，@ 引用文件，/ 查看命令" : "继续任务…";
+  inputEl.placeholder = empty ? "输入任何内容，键入 / 调出全部功能" : "继续对话，或键入 / …";
+  if (wasWelcome && !empty && !motion.matches) {
+    clearTimeout(stageExtendTimer);
+    conversation.dataset.extending = "1";
+    stageExtendTimer = setTimeout(() => { delete conversation.dataset.extending; }, 460);
+  }
+  if (beforeTop !== null && composerEl) {
+    const afterTop = composerEl.getBoundingClientRect().top;
+    const dy = beforeTop - afterTop;
+    if (Math.abs(dy) > 2) {
+      composerEl.getAnimations?.().forEach(a => a.cancel());
+      composerEl.animate(
+        [{ transform: `translate3d(0, ${dy}px, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+        { duration: 460, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+      );
+    }
+  }
+  syncDialogWindow(wasWelcome && !empty);
+  if (!paletteEl.hidden) positionMenu(paletteEl);
+  if (modelsOpen()) positionMenu(modelsEl);
 }
 
 function inline(text) {
@@ -485,8 +596,7 @@ function drawWait(ambient) {
   const slow = !pendingAsk && secs >= SLOW_AFTER;
   const what = pendingAsk
     ? `等你点头 ${clock(Math.round((Date.now() - pendingAsk.from) / 1000))}`
-    : thoughtSize ? `在想 ${clock(secs)}（已想 ${thoughtSize} 字）`
-                  : `干活中 ${clock(secs)}`;
+    : `处理中 · ${clock(secs)}`;
   if (!(ambient && noteHeld))
     setDot(pendingAsk?.card.classList.contains("ask--danger") ? "risk" : slow && !thoughtSize ? "slow" : "busy",
            slow && !thoughtSize ? `${what} · 比平时慢，还在等 · esc 中断`
@@ -531,8 +641,8 @@ function openThinking() {
   const body = block("在想", "block--think");
   addAgentBrand(body);
   body.insertAdjacentHTML("beforeend",
-    '<div class="think" data-open="1">'
-    + '<button class="think__head" type="button" aria-expanded="true">'
+    '<div class="think" data-open="0">'
+    + '<button class="think__head" type="button" aria-expanded="false">'
     + `<span class="think__mark">${SPARK}</span>`
     + '<span class="think__what"></span>'
     + '<span class="think__chev" aria-hidden="true"></span>'
@@ -931,12 +1041,43 @@ function toolLine(ev) {
   const wrap = document.createElement("div");
   wrap.className = "tool";
   wrap.dataset.state = "pending";
+  wrap.dataset.tool = ev.tool || ev.name || "";
   wrap.innerHTML = `<div class="tool__head"><svg class="icon tool__icon" viewBox="0 0 16 16" aria-hidden="true">${TRACE_ICONS.pending}</svg>
     <strong class="tool__name">${esc(toolName(ev))}</strong>
     <span class="tool__target">${esc(ev.target || "")}</span>
     <span class="tool__pending">准备执行</span></div>`;
   body.append(wrap);
+  foldTrace(body);
   return wrap;
+}
+
+// Only group adjacent operations. Replies, previews and consent stay in order.
+function foldTrace(body) {
+  const item = body.closest(".block");
+  let group = item.previousElementSibling;
+  if (!group?.classList.contains("block--trace-group")) {
+    group = document.createElement("div");
+    group.className = "block block--trace-group";
+    group.innerHTML = `<details class="trace-group">
+      <summary class="trace-group__summary"><span class="trace-group__label"></span></summary>
+      <div class="trace-group__items"></div></details>`;
+    item.before(group);
+    group.querySelector("details").ontoggle = () => syncDialogWindow(false, true);
+  }
+  group.querySelector(".trace-group__items").append(item);
+  refreshTrace(group);
+}
+
+function refreshTrace(group) {
+  if (!group) return;
+  const items = group.querySelector(".trace-group__items");
+  if (!items.childElementCount) return group.remove();
+  const errors = items.querySelectorAll('.tool[data-state="error"]').length;
+  const pending = items.querySelector('.tool[data-state="running"], .tool[data-state="pending"]');
+  const label = group.querySelector(".trace-group__label");
+  const title = pending ? (pending.dataset.waiting ? "等待确认" : "处理中") : "执行记录";
+  label.textContent = title + " · " + items.childElementCount + " 项" + (errors ? " · " + errors + " 项失败" : "");
+  label.toggleAttribute("data-error", !!errors);
 }
 
 function linkToolFile(row, call) {
@@ -960,11 +1101,13 @@ function traceState(row, state, text) {
   // calls. Move the original row so there is never a second "待确认" left over.
   if (row.dataset.waiting) {
     delete row.dataset.waiting;
-    const body = row.parentElement;
-    if (body.childElementCount === 1) streamEl.append(body.closest(".block"));
-    else block("运行", "block--tool").append(row);
+    const group = row.closest(".block--trace-group");
+    streamEl.append(row.closest(".block"));
+    refreshTrace(group);
+    foldTrace(row);
   }
   row.dataset.state = state;
+  refreshTrace(row.closest(".block--trace-group"));
   row.querySelector(".tool__icon").innerHTML = TRACE_ICONS[state];
   const pending = row.querySelector(".tool__pending");
   if (pending) {
@@ -974,7 +1117,9 @@ function traceState(row, state, text) {
 }
 
 function clearPreparing() {
+  const group = preparing?.row.closest(".block--trace-group");
   preparing?.row.closest(".block").remove();
+  refreshTrace(group);
   preparing = null;
 }
 
@@ -1042,8 +1187,11 @@ function showHistory(history) {
       agentBrand = false;
     } else {
       const body = assistantBody(turn);
-      body.insertAdjacentHTML("beforeend", `<div class="prose">${md(row.text)}</div>`);
-      fillShots(body);
+      if (row.visual) visualAnswers.add(body, row.visual);
+      else {
+        body.insertAdjacentHTML("beforeend", `<div class="prose">${md(row.text)}</div>`);
+        fillShots(body);
+      }
     }
   }
   streamEl.append(fragment);
@@ -1058,7 +1206,7 @@ const textsOf = (x) => (Array.isArray(x) ? x.filter((r) => typeof r === "string"
 let interruptedTurn = false;
 let invalidatedRefs = "";
 const STREAM_BOUNDARIES = new Set([
-  "tool_start", "tool_result", "preview", "ask", "turn_start", "turn_end", "opened", "resumed", "cleared",
+  "tool_start", "tool_result", "visual_answer", "preview", "ask", "turn_start", "turn_end", "opened", "resumed", "cleared",
   "hook", "note", "plan", "gone", "execution_start",
 ]);
 
@@ -1074,6 +1222,7 @@ function handle(ev) {
       showWait(false);
       forming = null;
       clearPreparing();
+      visualAnswers.cancelPending();
       saying = assistantBody();
       saying.insertAdjacentHTML("beforeend", '<div class="prose"></div>');
       saying.dataset.live = "1";
@@ -1094,6 +1243,13 @@ function handle(ev) {
     return;
   }
   if (ev.kind === "tool_progress") {
+    if (ev.name === "render_ui") {
+      closeSaying();
+      closeThinking();
+      showWait(false);
+      visualAnswers.progress(() => block("构建交互视图", "block--say block--wait"), ev.size);
+      return;
+    }
     const id = ev.call_id ?? ev.id;
     const row = id !== undefined && toolBlocks.get(id)?.querySelector(".tool__pending");
     if (row) progress.set(row, ev.size);
@@ -1142,6 +1298,7 @@ function handle(ev) {
       break;
 
     case "resumed":
+      visualAnswers.setMode(ev.visual_mode);
       showHistory(ev.history);
       block("提示", "block--note").innerHTML =
         `<p class="note">接上了上次的对话（${esc(ev.about || "")}）</p>`;
@@ -1149,6 +1306,7 @@ function handle(ev) {
 
     case "turn_start":
       interruptedTurn = false;
+      activeAutoVerifyEl = null;
       closeSaying();
       closeThinking();
       agentBrand = false;
@@ -1158,15 +1316,25 @@ function handle(ev) {
       armWait();
       break;
 
+    case "visual_answer":
+      closeSaying();
+      closeThinking();
+      showWait(false);
+      clearPreparing();
+      visualAnswers.add(assistantBody(), ev.answer);
+      break;
+
     case "tool_start": {
       closeSaying();
       closeThinking();
       showWait(false);
       const id = ev.id || "";
+      const kind = ev.tool || ev.name || "";
       toolSeen.set(id, ev);
       if (preparing?.name === ev.name) {
         const { row } = preparing;
         preparing = null;
+        row.dataset.tool = kind;
         row.querySelector(".tool__name").textContent = toolName(ev);
         row.querySelector(".tool__target").textContent = ev.target || "";
         traceState(row, "pending", "准备执行");
@@ -1177,11 +1345,12 @@ function handle(ev) {
 
     case "tool_result": {
       const cid = ev.id || "";
+      const seen = toolSeen.get(cid);
       const target = toolBlocks.get(cid)
-        || toolLine(toolSeen.get(cid) || { label: "结果" });
+        || toolLine(seen || { label: "结果" });
       toolBlocks.delete(cid);
       traceState(target, ev.is_error ? "error" : "done", "");
-      if (!ev.is_error) linkToolFile(target, toolSeen.get(cid));
+      if (!ev.is_error) linkToolFile(target, seen);
       target.querySelector(".tool__pending")?.remove();
       const note = document.createElement("div");
       note.className = "tool__note";
@@ -1207,7 +1376,7 @@ function handle(ev) {
         target.append(details);
       }
 
-      if (ev.shows && !ev.is_error) showShot(target, ev.shows);
+      if (ev.shows && !ev.is_error) showShot(block("预览", "block--preview"), ev.shows);
       armWait();      // 工具跑完了，接下来又是等模型
       break;
     }
@@ -1217,14 +1386,14 @@ function handle(ev) {
       shelf.data.tools = rowsOf(ev.tools);
       shelf.data.mcp = rowsOf(ev.mcp);
       shelf.got = true;
-      if (shelfOpen()) drawShelf();
+      refreshInlineCards();
       break;
 
     case "detail":
       shelf.bodies[{ profile: "档案:" }[ev.what]
         ? { profile: "档案:" }[ev.what] + ev.name : ev.name] =
         ev.body || (ev.what ? "" : "（这份技能没有正文）");
-      if (shelfOpen()) drawShelf();
+      refreshInlineCards();
       break;
 
     case "bots":
@@ -1236,10 +1405,16 @@ function handle(ev) {
     case "subscription":
       studio?.receive(ev);
       break;
+    case "rsi":
+      gotRsiEvent(ev);
+      break;
+    case "autoverify":
+      renderAutoVerifyBadge(ev);
+      break;
     case "models":
       studio?.update({ models: ev.rows, modelsTrusted: ev.trusted === true });
       models = ev;
-      if (shelfOpen()) drawShelf();
+      refreshInlineCards();
       drawModelsList();
       break;
 
@@ -1249,8 +1424,9 @@ function handle(ev) {
 
     case "settings":
       conf = ev;
+      visualAnswers.setMode(ev.visual_mode);
       shelf.got = true;
-      if (shelfOpen()) drawShelf();
+      refreshInlineCards();
       break;
 
     case "profiles":
@@ -1258,7 +1434,7 @@ function handle(ev) {
       shelf.got = true;
       rowsOf(ev.rows).forEach((r) => { if (shelf.draft[r.name] === undefined)
         delete shelf.bodies["档案:" + r.name]; });
-      if (shelfOpen()) drawShelf();
+      refreshInlineCards();
       break;
 
     case "boot": {
@@ -1273,6 +1449,7 @@ function handle(ev) {
 
     case "hook": {
       const body = block("钩子", "block--note");
+      if (ev.ok) foldTrace(body);
       body.innerHTML = `<p class="note" data-level="${ev.ok ? "notice" : "error"}">${esc(ev.text)}</p>`;
       break;
     }
@@ -1289,6 +1466,9 @@ function handle(ev) {
         }
       }
       const body = block(ev.level === "error" ? "出错" : ev.level === "warn" ? "注意" : "提示", "block--note");
+      if (ev.level === "notice" && typeof ev.text === "string" && ev.text.startsWith("已读好并附上：")) {
+        foldTrace(body);
+      }
       if (ev.topic === "verification" && ev.level === "notice") {
         const more = document.createElement("details");
         more.className = "check-note";
@@ -1326,6 +1506,7 @@ function handle(ev) {
         if (row.dataset.waiting) return;
         traceState(row, "pending", "待确认");
         row.dataset.waiting = "1";
+        refreshTrace(row.closest(".block--trace-group"));
       });
       askCard(ev);
       break;
@@ -1334,6 +1515,7 @@ function handle(ev) {
       closeSaying();
       closeThinking();
       clearPreparing();
+      visualAnswers.cancelPending();
       toolBlocks.forEach(row => {
         delete row.dataset.waiting;
         traceState(row, "error", "未收到执行结果");
@@ -1361,6 +1543,7 @@ function handle(ev) {
       showShelf(false);
       showBiscuitPass(false);
       dropUnread();
+      visualAnswers.setMode(ev.visual_mode);
       showHistory(ev.history);
       break;
 
@@ -1373,6 +1556,8 @@ function handle(ev) {
       toolBlocks.clear();
       toolSeen.clear();
       pendingPreview = null;
+      visualAnswers.clear();
+      clearInlineCards();
       streamEl.replaceChildren();
       deferredMarkdown.clear();
       agentBrand = false;
@@ -1770,190 +1955,842 @@ function showConnectionView(view) {
   studio?.showConnections(view ? connectionHost : null, view);
 }
 
-function shelfOpen() { return !$("shelf").hidden; }
+const inlineCards = new Map();
+
+function tagStreamLines(root) {
+  let i = 0;
+  const nodes = root.querySelectorAll(".icard__lead, .icard__choice, .icard__row, .icard__foot, .form__row, .rules__one, .pass-tier, .saved-row");
+  nodes.forEach((node) => {
+    node.setAttribute("data-stream-line", "");
+    node.style.setProperty("--li", String(i++));
+  });
+}
+
+function closeInlineCard(key, focusInput = false) {
+  const entry = inlineCards.get(key);
+  if (!entry) return false;
+  inlineCards.delete(key);
+  try { entry.onClose?.(); } catch {}
+  entry.wrap.remove();
+  syncHello();
+  if (focusInput) inputEl.focus();
+  return true;
+}
+
+function closeTopInlineCard(focusInput = true) {
+  const keys = [...inlineCards.keys()];
+  if (!keys.length) return false;
+  return closeInlineCard(keys[keys.length - 1], focusInput);
+}
+
+function clearInlineCards() {
+  for (const key of [...inlineCards.keys()]) {
+    const entry = inlineCards.get(key);
+    inlineCards.delete(key);
+    try { entry.onClose?.(); } catch {}
+    entry.wrap.remove();
+  }
+}
+
+function refreshInlineCards() {
+  for (const entry of inlineCards.values()) {
+    try { entry.refresh?.(); } catch {}
+  }
+}
+
+function openInlineCard({ key, cmd, title, lead = "", meta = "", flush = false, mount, onClose, refresh }) {
+  closeMenus();
+  if (drawerMode && document.body.dataset.side === "on") setSide(false, false);
+  if (inlineCards.has(key)) closeInlineCard(key, false);
+  const wrap = document.createElement("div");
+  wrap.className = "block block--icard";
+  wrap.dataset.inlineConsole = "1";
+  wrap.dataset.icardKey = key;
+
+  const card = document.createElement("article");
+  card.className = "icard";
+  card.setAttribute("aria-label", title || cmd);
+
+  const head = document.createElement("header");
+  head.className = "icard__head";
+  head.innerHTML = `<span class="icard__prompt"><span></span><span class="icard__cursor" aria-hidden="true"></span></span>`
+    + `<h2 class="icard__title" tabindex="-1"></h2>`
+    + `<span class="icard__meta"></span>`
+    + `<button type="button" class="chip icard__close" aria-label="关闭" title="关闭 · Esc">`
+    + `<svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`;
+  head.querySelector(".icard__prompt span").textContent = cmd;
+  head.querySelector(".icard__title").textContent = title || cmd;
+  const metaEl = head.querySelector(".icard__meta");
+  metaEl.textContent = meta;
+  head.querySelector(".icard__close").onclick = () => closeInlineCard(key, true);
+
+  const body = document.createElement("div");
+  body.className = "icard__body" + (flush ? " icard__body--flush" : "");
+  if (lead) {
+    const p = document.createElement("p");
+    p.className = "icard__lead";
+    p.textContent = lead;
+    body.append(p);
+  }
+
+  card.append(head, body);
+  wrap.append(card);
+  streamEl.append(wrap);
+
+  const entry = { key, wrap, card, body, onClose, refresh };
+  inlineCards.set(key, entry);
+
+  const api = {
+    body, wrap, card,
+    close: (focus = true) => closeInlineCard(key, focus),
+    setMeta: (text) => { metaEl.textContent = text || ""; },
+    setRefresh: (fn) => { entry.refresh = fn; },
+    tagLines: () => tagStreamLines(body),
+  };
+  mount?.(body, api);
+  tagStreamLines(body);
+  syncHello();
+  followLatest(true);
+  requestAnimationFrame(() => {
+    wrap.scrollIntoView({ block: "nearest", behavior: motion.matches ? "auto" : "smooth" });
+  });
+  return api;
+}
+
+function echoInline(cmd, text) {
+  const wrap = document.createElement("div");
+  wrap.className = "block block--icard";
+  wrap.dataset.inlineConsole = "1";
+  wrap.innerHTML = `<div class="icard__echo"><code></code><span></span></div>`;
+  wrap.querySelector("code").textContent = cmd;
+  wrap.querySelector("span").textContent = text;
+  streamEl.append(wrap);
+  syncHello();
+  followLatest(true);
+  keepBottom(true);
+}
+
+let panelUnmount = null;
+function mountStudioPanel(panel, onUnmount) {
+  const isFind = panel === "find" || (panel && typeof panel === "object" && panel.section);
+  const isDelivery = panel === "delivery";
+  const cmd = isFind ? "/find" : isDelivery ? "/delivery" : "/activity";
+  const title = isFind ? (panel?.row ? "文件关系" : "查找代码") : isDelivery ? "交付验收" : "任务记录";
+  const host = document.createElement("div");
+  panelUnmount = onUnmount;
+  openInlineCard({
+    key: "panel",
+    cmd,
+    title,
+    flush: true,
+    mount(body) { body.append(host); },
+    onClose() {
+      const cb = panelUnmount;
+      panelUnmount = null;
+      cb?.();
+    },
+  });
+  return host;
+}
+
+function unmountStudioPanel() {
+  panelUnmount = null;
+  if (inlineCards.has("panel")) closeInlineCard("panel", true);
+}
+
+const SHEET_TITLES = {
+  models: "模型与接入",
+  clients: "官方客户端",
+  skills: "技能",
+  tools: "工具集",
+  mcp: "MCP 服务器",
+  profiles: "配置档案",
+};
+
+function shelfOpen() {
+  return ["models", "catalog-skills", "catalog-tools", "catalog-mcp", "catalog-profiles"].some(k => inlineCards.has(k))
+    || [...inlineCards.keys()].some(k => k.startsWith("setting-"));
+}
 
 function showShelf(on) {
-  if (on === shelfOpen()) return;
-  if (on) {
-    showBiscuitPass(false);
-    closeMenus();
-  }
-  conversation.hidden = on;
-  $("shelf").hidden = !on;
-  if (on) {
-    delete $("shelf-pane").parentElement.dataset.detail;
-    if (shelf.tab === "models") shelf.pick.models = MODEL_SETTINGS[0].name;
-  }
-  $("nav-shelf").setAttribute("aria-pressed", String(on));
-  if (on) {
-    if (termOn) showTerm(false);
-    if (drawerMode) setSide(false, false);
-    send({ op: "catalog" });
-    send({ op: "profiles" });
-    send({ op: "settings" });
-    drawShelf();
-    if (shelf.tab === "models") revealDetail($("shelf-pane"));
-    if (!document.activeElement.closest("#shelf")) {
-      ($("shelf-find").hidden ? $("settings-" + shelf.tab) : $("shelf-find")).focus();
+  if (on) { openSheet("models", { view: "hub" }); return; }
+  for (const key of [...inlineCards.keys()]) {
+    if (key === "models" || key.startsWith("catalog-") || key.startsWith("setting-")) {
+      closeInlineCard(key, false);
     }
-  } else {
-    showConnectionView(null);
-    inputEl.focus();
   }
 }
 
-function shelfRows() {
-  const want = shelf.find.trim().toLowerCase();
-  const rows = shelf.tab === "general"
-    ? SETTINGS.filter((r) => conf || r.local)
-        .map((r) => ({ name: r.name, description: r.about, on: true }))
-    : shelf.tab === "models" ? MODEL_SETTINGS.map(row => ({ ...row, on: true }))
-    : (shelf.data[shelf.tab] || []);
-  if (!want) return rows;
-  return rows.filter((r) =>
-    (r.name + " " + (r.description || "") + " " + (r.source || "")).toLowerCase().includes(want));
+function openChoiceCard({ key, cmd, title, lead, getOptions, getCurrent, onPick, getNote }) {
+  openInlineCard({
+    key, cmd, title, lead,
+    mount(body, cardApi) {
+      const holder = document.createElement("div");
+      body.append(holder);
+      const render = () => {
+        const opts = getOptions() || [];
+        const cur = getCurrent();
+        const noteText = getNote?.() || "";
+        const curObj = opts.find(o => o.key === cur);
+        cardApi.setMeta(curObj ? curObj.label : "");
+        if (window.BiscuitOpenUI?.mountChoiceCard) {
+          window.BiscuitOpenUI.mountChoiceCard(holder, {
+            options: opts,
+            active: cur,
+            note: noteText,
+            onPick: (k) => { onPick(k); render(); },
+          });
+          requestAnimationFrame(() => syncDialogWindow(false));
+          return;
+        }
+        holder.replaceChildren();
+        const list = document.createElement("div");
+        list.className = "icard__choices";
+        list.setAttribute("role", "group");
+        list.setAttribute("aria-label", title);
+        opts.forEach((o, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "icard__choice";
+          const active = o.key === cur;
+          btn.setAttribute("aria-pressed", String(active));
+          btn.innerHTML = `<span class="icard__num">${String(idx + 1).padStart(2, "0")}</span>`
+            + `<span class="icard__label"></span>`
+            + `<span class="icard__desc"></span>`
+            + `<span class="icard__state">${active ? "当前" : ""}</span>`;
+          btn.querySelector(".icard__label").textContent = o.label;
+          btn.querySelector(".icard__desc").textContent = o.about || "";
+          btn.onclick = () => {
+            onPick(o.key);
+            render();
+          };
+          list.append(btn);
+        });
+        holder.append(list);
+        if (noteText) {
+          const p = document.createElement("p");
+          p.className = "note";
+          p.dataset.level = "warn";
+          p.style.marginTop = "10px";
+          p.textContent = noteText;
+          holder.append(p);
+        }
+      };
+      holder.addEventListener("keydown", (e) => {
+        if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-9]$/.test(e.key)) return;
+        const btns = holder.querySelectorAll(".icard__choice");
+        const target = btns[Number(e.key) - 1];
+        if (target) { e.preventDefault(); target.click(); }
+      });
+      cardApi.setRefresh(render);
+      render();
+    },
+  });
 }
 
-function drawShelf() {
-  $("n-skills").textContent = shelf.data.skills.length || "";
-  $("n-tools").textContent = shelf.data.tools.length || "";
-  $("n-mcp").textContent = shelf.data.mcp.length || "";
-  const FOOT = {
-    models: ["", ""],
-    general: ["按一下就生效，跟在终端敲那条斜杠命令是同一回事",
-              "密钥只进不出：存下之后界面再也读不到它"],
-    profiles: ["一份档案就是 ~/.config/feiyu/profiles/ 下的一个 .md",
-               "人格设定每一轮都会发给模型，别写太长。换一份立刻生效。"],
-  };
-  const foot = FOOT[shelf.tab]
-    || ["开关记在 ~/.config/feiyu/enabled.json",
-        "关掉的东西既不进它的上下文，也调不出来。改动立刻生效。"];
-  $("shelf-where").textContent = foot[0];
-  $("shelf-hint").textContent = foot[1];
-  $("shelf").querySelector(".shelf__foot").hidden = shelf.tab === "models";
-  const list = $("shelf-list");
-  const previousRow = list.contains(document.activeElement) ? document.activeElement.closest("[data-setting]")?.dataset.setting : "";
-  list.textContent = "";
-  const rows = shelfRows();
-  if (!rows.length) {
-    const li = document.createElement("li");
-    li.className = "shelf__empty";
-    li.textContent = !shelf.got ? "读取中…"
-      : shelf.find ? "没有对得上的" : emptyWord(shelf.tab);
-    list.append(li);
-    showConnectionView(null);
-    $("shelf-pane").textContent = "";
+function openSettingCard(settingKey) {
+  if (settingKey === "theme" || settingKey === "外观") {
+    openChoiceCard({
+      key: "setting-theme", cmd: "/theme", title: "外观主题",
+      lead: SETTINGS[0].about,
+      getOptions: () => THEMES,
+      getCurrent: () => theme(),
+      onPick: (k) => setTheme(k),
+    });
     return;
   }
-  if (shelf.want && rows.some((r) => r.name === shelf.want)) {
-    shelf.pick[shelf.tab] = shelf.want;
-    shelf.want = "";
-  }
-  const picked = shelf.pick[shelf.tab];
-  if (!rows.some((r) => r.name === picked)) shelf.pick[shelf.tab] = rows[0].name;
-  rows.forEach((row) => {
-    const li = document.createElement("li");
-    li.className = "shelf__row";
-    li.dataset.on = row.on ? "1" : "0";
-    li.dataset.setting = row.name;
-    li.setAttribute("aria-current", String(row.name === shelf.pick[shelf.tab]));
-    const left = document.createElement("div");
-    left.innerHTML = `<div class="shelf__name"></div><div class="shelf__meta"></div>`;
-    left.querySelector(".shelf__name").textContent = row.name;
-    left.querySelector(".shelf__meta").textContent = rowMeta(row);
-    if (shelf.tab === "general") {
-      const now = document.createElement("span");
-      now.className = "shelf__now";
-      const spec = SETTINGS.find((r) => r.name === row.name);
-      now.textContent = spec && (conf || spec.local) ? spec.meta(conf) : "";
-      if (now.textContent) now.title = now.textContent;
-      li.append(left, now);
-    } else if (shelf.tab === "models") {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "shelf-model-category";
-      button.setAttribute("aria-pressed", li.getAttribute("aria-current"));
-      button.textContent = row.name;
-      li.classList.add("shelf__row--model");
-      li.append(button);
-    } else if (shelf.tab === "profiles") {
-      const mark = document.createElement("span");
-      mark.className = "pick-dot";
-      mark.textContent = row.on ? "●" : "";
-      li.append(left, mark);
-    } else {
-      const sw = document.createElement("button");
-      sw.className = "sw";
-      sw.type = "button";
-      sw.setAttribute("role", "switch");
-      sw.setAttribute("aria-checked", String(!!row.on));
-      sw.setAttribute("aria-label", (row.on ? "关掉 " : "打开 ") + row.name);
-      if (row.locked) sw.disabled = true;
-      sw.onclick = (e) => {
-        e.stopPropagation();
-        if (row.locked) return;
-        send({ op: "toggle", kind: KIND_OF[shelf.tab], name: row.name, on: !row.on });
-      };
-      li.append(left, sw);
-    }
-    li.onclick = () => {
-      shelf.pick[shelf.tab] = row.name;
-      drawShelf();
-      revealDetail($("shelf-pane"));
+  send({ op: "settings" });
+  const spec = SETTINGS.find(r => r.key === settingKey || r.name === settingKey) || SETTINGS[1];
+  const key = spec.key;
+  const cmdMap = {
+    mode: "/mode", style: "/style", visual_mode: "/visual", helper: "/helper",
+    sandbox: "/sandbox", verify: "/verify", allow: "/allow", memory: "/memory",
+  };
+  const cmd = cmdMap[key] || ("/" + key);
+  if (["mode", "style", "visual_mode", "helper", "sandbox"].includes(key)) {
+    const sandboxAbout = {
+      off: "不隔离，它能写工作区外面的东西",
+      workspace: "工作区和 /tmp 之外只读",
+      strict: "再加上断网",
     };
-    if (shelf.tab !== "models") activateRow(li);
-    list.append(li);
+    openChoiceCard({
+      key: "setting-" + key, cmd, title: spec.name, lead: spec.about,
+      getOptions: () => {
+        if (key === "visual_mode") return VISUAL_MODES;
+        if (!conf) return [];
+        if (key === "mode") return conf.modes;
+        if (key === "style") return conf.styles;
+        if (key === "helper") {
+          return [{ key: "off", label: "跟主模型一样", about: "不额外省，也不多一条配置要管" }]
+            .concat((conf.models || []).map(m => ({ key: m, label: m, about: "旁活模型" })));
+        }
+        if (key === "sandbox") {
+          return (conf.sandbox?.levels || []).map(l => ({ key: l, label: l, about: sandboxAbout[l] || "" }));
+        }
+        return [];
+      },
+      getCurrent: () => {
+        if (key === "visual_mode") return conf?.visual_mode || "auto";
+        if (!conf) return "";
+        if (key === "helper") return conf.helper || "off";
+        if (key === "sandbox") return conf.sandbox?.want || "";
+        return conf[key] || "";
+      },
+      onPick: (picked) => {
+        if (key === "visual_mode") send({ op: "toggle", kind: "tool", name: "render_ui", on: picked === "auto" });
+        else tune(cmd + " " + picked);
+      },
+      getNote: () => key === "sandbox" && conf?.sandbox?.why ? "实际没生效：" + conf.sandbox.why : "",
+    });
+    return;
+  }
+  openInlineCard({
+    key: "setting-" + key, cmd, title: spec.name, lead: spec.about,
+    mount(body, cardApi) {
+      const holder = document.createElement("div");
+      body.append(holder);
+      const render = () => {
+        holder.replaceChildren();
+        if (!conf) {
+          const p = document.createElement("p");
+          p.className = "icard__empty";
+          p.textContent = "读取中…";
+          holder.append(p);
+          return;
+        }
+        cardApi.setMeta(spec.meta(conf));
+        if (key === "verify") {
+          if (window.BiscuitOpenUI?.mountVerifyCard) {
+            window.BiscuitOpenUI.mountVerifyCard(holder, {
+              value: conf.verify || "",
+              onSave: (v) => tune("/verify " + (v || "off")),
+            });
+            requestAnimationFrame(() => syncDialogWindow(false));
+          } else {
+            const lockNote = document.createElement("p");
+            lockNote.className = "rsi-note";
+            lockNote.textContent = "内置三层自动验证器（静态构建 · 运行时冒烟 · 独立意图盲审）默认锁定开启，不可关闭。下方可叠加项目专属附加命令：";
+            holder.append(lockNote, oneLine(conf.verify, "比如 npm test 或 .venv/bin/python -m unittest discover",
+              (v) => tune("/verify " + (v || "off"))));
+          }
+        } else if (key === "allow") {
+          holder.append(oneLine("", "加一条，比如 Bash(npm test:*)", (v) => v && tune("/allow " + v)));
+          holder.append(ruleList(conf.allow, "放行"), ruleList(conf.deny, "拒绝"));
+        } else if (key === "memory") {
+          holder.append(memoryList(conf.memory));
+        }
+      };
+      cardApi.setRefresh(render);
+      render();
+    },
   });
-  if (shelf.tab === "profiles" && !shelf.find) {
-    const row = newProfileRow();
-    activateRow(row);
-    list.append(row);
-  }
-  drawShelfPane(rows.find((r) => r.name === shelf.pick[shelf.tab]));
-  if (!$("shelf-pane").querySelector(".shelf__back")) detailBack($("shelf-pane"));
-  if (previousRow && document.activeElement === document.body) {
-    const old = [...list.children].find(row => row.dataset.setting === previousRow);
-    (old?.querySelector(".shelf-model-category") || old)?.focus();
-  }
-  list.fluidHover?.refresh();
 }
 
-function newProfileRow() {
-  const li = document.createElement("li");
-  li.className = "shelf__row shelf__row--new";
-  li.innerHTML = `<div><div class="shelf__name">＋ 新建一份</div>` +
-                 `<div class="shelf__meta">起一个新人格</div></div>`;
-  li.onclick = () => {
-    li.innerHTML = `<input class="newname" placeholder="档案名字，回车确认…"` +
-                   ` spellcheck="false" autocomplete="off">`;
-    const box = li.querySelector(".newname");
-    box.focus();
-    box.onkeydown = (e) => {
-      if (e.key === "Escape") { e.stopPropagation(); drawShelf(); return; }
-      if (e.key !== "Enter") return;
-      const name = box.value.trim();
-      if (!name) return drawShelf();
-      shelf.pick.profiles = name;
-      send({ op: "profile", action: "save", name,
-             body: "你是……（在这里写这份人格：它是谁、怎么说话、什么不做）" });
-    };
-    box.onblur = () => { if (li.isConnected) drawShelf(); };
+function openCatalogCard(tab) {
+  send({ op: "catalog" });
+  send({ op: "profiles" });
+  const cmd = "/" + tab;
+  const title = SHEET_TITLES[tab] || tab;
+  const foot = tab === "profiles"
+    ? ["~/.config/feiyu/profiles/*.md", "人格设定每一轮都会发给模型，切换即时生效"]
+    : ["~/.config/feiyu/enabled.json", "关闭后不进上下文、不可调用，改动即时生效"];
+  let filter = "";
+  let expanded = "";
+
+  openInlineCard({
+    key: "catalog-" + tab,
+    cmd,
+    title,
+    mount(body, cardApi) {
+      let searchInput = null;
+      if (FILTERED_SETTINGS.has(tab)) {
+        searchInput = document.createElement("input");
+        searchInput.type = "search";
+        searchInput.className = "icard__search";
+        searchInput.setAttribute("aria-label", "筛选" + title);
+        searchInput.placeholder = "筛选 " + title + "…";
+        searchInput.spellcheck = false;
+        searchInput.autocomplete = "off";
+        searchInput.oninput = () => { filter = searchInput.value; render(); };
+        searchInput.addEventListener("search", () => { filter = searchInput.value; render(); });
+        body.append(searchInput);
+      }
+      const listHost = document.createElement("div");
+      const footEl = document.createElement("footer");
+      footEl.className = "icard__foot";
+      footEl.innerHTML = `<span class="mono"></span><span></span>`;
+      footEl.firstChild.textContent = foot[0];
+      footEl.lastChild.textContent = foot[1];
+      body.append(listHost, footEl);
+
+      const render = () => {
+        const prevTab = shelf.tab;
+        shelf.tab = tab;
+        const rawRows = shelf.data[tab] || [];
+        const q = filter.trim().toLowerCase();
+        const rows = q
+          ? rawRows.filter(r => (r.name + " " + (r.description || "") + " " + (r.source || "")).toLowerCase().includes(q))
+          : rawRows;
+        cardApi.setMeta(rawRows.length ? `${rawRows.length} 项` : "");
+        listHost.replaceChildren();
+        if (!rows.length) {
+          const p = document.createElement("p");
+          p.className = "icard__empty";
+          p.textContent = !shelf.got ? "读取中…" : filter ? "没有匹配项" : emptyWord(tab);
+          listHost.append(p);
+        } else {
+          const wrap = document.createElement("div");
+          wrap.className = "icard__rows";
+          rows.forEach((row) => {
+            const item = document.createElement("div");
+            item.className = "icard__row";
+            item.dataset.on = row.on ? "1" : "0";
+            const head = document.createElement("div");
+            head.className = "icard__row-head";
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "icard__row-btn";
+            btn.setAttribute("aria-expanded", String(expanded === row.name));
+            btn.innerHTML = `<span class="icard__row-name"></span><span class="icard__row-sub"></span>`;
+            btn.querySelector(".icard__row-name").textContent = row.name;
+            btn.querySelector(".icard__row-sub").textContent = rowMeta(row);
+            btn.onclick = () => {
+              expanded = expanded === row.name ? "" : row.name;
+              render();
+            };
+            head.append(btn);
+            if (tab === "profiles") {
+              const mark = document.createElement("span");
+              mark.className = "icard__state";
+              mark.textContent = row.on ? "在用" : "";
+              head.append(mark);
+            } else {
+              const sw = document.createElement("button");
+              sw.className = "sw";
+              sw.type = "button";
+              sw.setAttribute("role", "switch");
+              sw.setAttribute("aria-checked", String(!!row.on));
+              sw.setAttribute("aria-label", (row.on ? "关掉 " : "打开 ") + row.name);
+              if (row.locked) sw.disabled = true;
+              sw.onclick = (e) => {
+                e.stopPropagation();
+                if (row.locked) return;
+                send({ op: "toggle", kind: KIND_OF[tab], name: row.name, on: !row.on });
+              };
+              head.append(sw);
+            }
+            item.append(head);
+            if (expanded === row.name) {
+              const detail = document.createElement("div");
+              detail.className = "icard__row-detail";
+              renderCatalogDetail(detail, tab, row);
+              item.append(detail);
+            }
+            wrap.append(item);
+          });
+          listHost.append(wrap);
+        }
+        if (tab === "profiles" && !filter) {
+          const actions = document.createElement("div");
+          actions.className = "icard__actions";
+          const addBtn = document.createElement("button");
+          addBtn.type = "button";
+          addBtn.className = "act";
+          addBtn.textContent = "＋ 新建档案";
+          addBtn.onclick = () => {
+            const input = document.createElement("input");
+            input.className = "newname";
+            input.placeholder = "档案名称，回车确认…";
+            input.spellcheck = false;
+            input.autocomplete = "off";
+            actions.replaceChildren(input);
+            input.focus();
+            input.onkeydown = (e) => {
+              if (e.key === "Escape") { e.stopPropagation(); render(); return; }
+              if (e.key !== "Enter") return;
+              const name = input.value.trim();
+              if (!name) return render();
+              expanded = name;
+              send({ op: "profile", action: "save", name,
+                     body: "你是……（在这里写这份人格：它是谁、怎么说话、什么不做）" });
+            };
+          };
+          actions.append(addBtn);
+          listHost.append(actions);
+        }
+        shelf.tab = prevTab;
+      };
+      cardApi.setRefresh(render);
+      render();
+      if (searchInput) searchInput.focus({ preventScroll: true });
+    },
+  });
+}
+
+function renderCatalogDetail(pane, tab, row) {
+  const words = row.error || row.description || "";
+  if (words) {
+    const lead = document.createElement("p");
+    lead.className = "lead";
+    lead.textContent = words;
+    pane.append(lead);
+  }
+  const facts = document.createElement("dl");
+  facts.className = "facts";
+  const put = (k, v) => {
+    if (!v) return;
+    const dt = document.createElement("dt");
+    dt.textContent = k;
+    const dd = document.createElement("dd");
+    dd.textContent = v;
+    facts.append(dt, dd);
   };
-  return li;
+  if (tab === "profiles") {
+    put("状态", row.on ? "正在用" : "没在用");
+    put("模型", row.model || "跟随当前模型");
+    put("文件", row.path);
+    pane.append(facts);
+    drawSoul(pane, row);
+    return;
+  }
+  put("状态", row.locked ? "常开（关不掉）" : row.on ? "开着" : "已关");
+  if (tab === "skills") {
+    put("来自", row.source);
+    put("文件", row.path);
+    put("正文", row.chars + " 字");
+    put("附属文件", (row.extras || []).join("、"));
+  } else if (tab === "tools") {
+    put("规则名", row.label);
+    put("参数", (row.args || []).join("、"));
+  } else {
+    put("工具", String(row.tools.length));
+  }
+  pane.append(facts);
+  if (tab === "mcp") {
+    if (!row.error) {
+      const why = document.createElement("p");
+      why.className = "lead";
+      why.textContent = row.on
+        ? "它的工具会挂给模型。关掉只是不挂，进程照旧起着（要不要起写在 mcp.json 里，改了得重启）。"
+        : "已关：它的工具不会挂给模型，模型也看不到这台服务器。";
+      pane.append(why);
+    }
+    const box = document.createElement("div");
+    box.className = "shelf__body-text";
+    box.textContent = row.tools.map((t) => t.name + (t.description ? " — " + t.description : ""))
+      .join("\n") || "（这台服务器没报出工具）";
+    pane.append(box);
+    return;
+  }
+  if (tab === "skills") {
+    const box = document.createElement("div");
+    box.className = "shelf__body-text";
+    const had = shelf.bodies[row.name];
+    box.textContent = had === undefined ? "读正文…" : had;
+    pane.append(box);
+    if (had === undefined) send({ op: "detail", kind: "skill", name: row.name });
+  }
+}
+
+function openSessionsCard() {
+  send({ op: "sessions" });
+  let filter = "";
+  openInlineCard({
+    key: "sessions",
+    cmd: "/sessions",
+    title: "会话",
+    mount(body, cardApi) {
+      const search = document.createElement("input");
+      search.type = "search";
+      search.className = "icard__search";
+      search.setAttribute("aria-label", "筛选会话");
+      search.placeholder = "筛选历史会话…";
+      search.spellcheck = false;
+      search.autocomplete = "off";
+      search.oninput = () => { filter = search.value; render(); };
+      search.addEventListener("search", () => { filter = search.value; render(); });
+      const listHost = document.createElement("div");
+      const actions = document.createElement("div");
+      actions.className = "icard__actions";
+      const newBtn = document.createElement("button");
+      newBtn.type = "button";
+      newBtn.className = "act act--go";
+      newBtn.textContent = "＋ 新建会话";
+      newBtn.onclick = () => { cardApi.close(false); startTalk(); };
+      const drawerBtn = document.createElement("button");
+      drawerBtn.type = "button";
+      drawerBtn.className = "act";
+      drawerBtn.textContent = "展开侧边栏抽屉 (Ctrl B)";
+      drawerBtn.onclick = () => { cardApi.close(false); setSide(true, !drawerMode, true); };
+      actions.append(newBtn, drawerBtn);
+      body.append(search, listHost, actions);
+
+      const render = () => {
+        const q = filter.trim().toLowerCase();
+        const rows = (allTalks || []).filter(t => !q || (t.title || t.id || "").toLowerCase().includes(q));
+        cardApi.setMeta(allTalks?.length ? `${allTalks.length} 个` : "");
+        listHost.replaceChildren();
+        if (!rows.length) {
+          const p = document.createElement("p");
+          p.className = "icard__empty";
+          p.textContent = filter ? "没有匹配的会话" : "当前工作区暂无历史会话";
+          listHost.append(p);
+          return;
+        }
+        const box = document.createElement("div");
+        box.className = "icard__choices";
+        rows.slice(0, 24).forEach((t, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "icard__choice";
+          const active = t.id === currentTalk;
+          btn.setAttribute("aria-pressed", String(active));
+          const secId = talkOrganization?.membership?.get(t.id);
+          const secName = secId ? (talkOrganization.sections.find(s => s.id === secId)?.name || "") : "";
+          btn.innerHTML = `<span class="icard__num">${String(idx + 1).padStart(2, "0")}</span>`
+            + `<span class="icard__label"></span>`
+            + `<span class="icard__desc"></span>`
+            + `<span class="icard__state">${active ? "当前" : ""}</span>`;
+          btn.querySelector(".icard__label").textContent = talkTitle(t) || "未命名会话";
+          btn.querySelector(".icard__desc").textContent = [secName, t.when].filter(Boolean).join(" · ");
+          btn.onclick = () => {
+            cardApi.close(false);
+            if (t.id !== currentTalk) send({ op: "open", id: t.id });
+          };
+          box.append(btn);
+        });
+        listHost.append(box);
+      };
+      cardApi.setRefresh(render);
+      render();
+      search.focus({ preventScroll: true });
+    },
+  });
+}
+
+function openWorkspaceCard() {
+  openInlineCard({
+    key: "workspace",
+    cmd: "/workspace",
+    title: "工作区",
+    lead: deskNow ? `当前目录：${deskNow}` : "尚未选择项目文件夹。",
+    mount(body, cardApi) {
+      const list = desks();
+      if (list.length) {
+        const box = document.createElement("div");
+        box.className = "icard__choices";
+        list.forEach((path, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "icard__choice";
+          const active = path === deskNow;
+          btn.setAttribute("aria-pressed", String(active));
+          btn.innerHTML = `<span class="icard__num">${String(idx + 1).padStart(2, "0")}</span>`
+            + `<span class="icard__label"></span>`
+            + `<span class="icard__desc mono"></span>`
+            + `<span class="icard__state">${active ? "当前" : ""}</span>`;
+          btn.querySelector(".icard__label").textContent = String(path).split(/[\\/]/).filter(Boolean).at(-1) || path;
+          btn.querySelector(".icard__desc").textContent = shortPath(path);
+          btn.onclick = () => { cardApi.close(false); goDesk(path); };
+          box.append(btn);
+        });
+        body.append(box);
+      }
+      const actions = document.createElement("div");
+      actions.className = "icard__actions";
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "act act--go";
+      pick.textContent = "选择项目文件夹…";
+      pick.onclick = () => { cardApi.close(false); pickDesk(); };
+      actions.append(pick);
+      body.append(actions);
+    },
+  });
+}
+
+let rsiState = { data: null, busy: false, error: "", note: "", report: null, tab: "skills" };
+let rsiTicketSeq = 0;
+
+function sendRsi(action, extra = {}) {
+  rsiState.busy = true;
+  rsiState.error = "";
+  const ticket = "rsi-" + (++rsiTicketSeq);
+  send({ op: "rsi", action, ticket, ...extra });
+  refreshInlineCards();
+}
+
+function gotRsiEvent(ev) {
+  rsiState.busy = false;
+  if (ev.summary) rsiState.data = ev.summary;
+  if (ev.report) rsiState.report = ev.report;
+  if (ev.ok === false) {
+    rsiState.error = String(ev.error || "操作失败");
+    rsiState.note = "";
+  } else {
+    rsiState.error = "";
+    if (ev.action === "reflect") {
+      const n = (ev.created || []).length;
+      rsiState.note = n ? `已生成 ${n} 条技能提案，请在下方审批。` : "近期轨迹暂无新的重复失败或纠错模式；也可输入一条自定义规则。";
+    } else if (ev.action === "approve_skill") {
+      rsiState.note = `已启用自进化技能「${ev.name || ""}」，下轮对话即时生效。`;
+    } else if (ev.action === "retire_skill") {
+      rsiState.note = `已停用技能「${ev.name || ""}」（可在 /skills 重新开启）。`;
+    } else if (ev.action === "harvest_evals") {
+      const n = (ev.added || []).length;
+      rsiState.note = n ? `已从历史失败轨迹沉淀 ${n} 条离线评测用例。` : "没有发现新的未收集失败轨迹。";
+    } else if (ev.action === "run_eval" && ev.report) {
+      const r = ev.report;
+      rsiState.note = `评测完成（${r.promoted ? "满足晋级门控" : "未满足晋级门控"}）：${r.baseline_passed}/${r.total} → ${r.candidate_passed}/${r.total}，回归 ${r.regressions.length}。`;
+    } else if (ev.action === "propose_code") {
+      rsiState.note = `已创建隔离 worktree（${ev.proposal?.branch || ""}），不影响当前运行工作区。`;
+    } else if (ev.action === "apply_code") {
+      rsiState.note = "已安全应用代码自改，并保存了回滚补丁。";
+    } else if (ev.action === "rollback_code") {
+      rsiState.note = "已一键回滚至应用前状态。";
+    }
+  }
+  refreshInlineCards();
+}
+
+let activeAutoVerifyEl = null;
+
+function renderAutoVerifyBadge(ev) {
+  if (!activeAutoVerifyEl || !activeAutoVerifyEl.isConnected) {
+    activeAutoVerifyEl = document.createElement("div");
+    activeAutoVerifyEl.className = "av-slot";
+    assistantBody().append(activeAutoVerifyEl);
+  }
+  const state = ev.state || ev.status || (ev.passed ? "passed" : "failed");
+  const isTerminal = state === "passed" || state === "failed" || state === "unverified";
+  if (window.BiscuitOpenUI?.mountAutoVerify) {
+    window.BiscuitOpenUI.mountAutoVerify(activeAutoVerifyEl, ev);
+    requestAnimationFrame(() => syncDialogWindow(false));
+    if (isTerminal) activeAutoVerifyEl = null;
+    return;
+  }
+  activeAutoVerifyEl.replaceChildren();
+  const bar = document.createElement("div");
+  bar.className = "av-badge";
+  const prefix = state === "passed" ? "✓ 已验证" : state === "unverified" ? "◌ 未完整验证" : "自动验证";
+  bar.textContent = [prefix, ev.headline].filter(Boolean).join(" · ");
+  activeAutoVerifyEl.append(bar);
+  if (isTerminal) activeAutoVerifyEl = null;
+}
+
+function openEvolveCard(initialTab) {
+  if (initialTab) rsiState.tab = initialTab;
+  rsiState.error = "";
+  rsiState.note = "";
+  sendRsi("summary");
+  openInlineCard({
+    key: "evolve",
+    cmd: "/evolve",
+    title: "自我进化 · RSI",
+    lead: "三层受控自我改进：行为与技能自进化 · 隔离 worktree 代码自改 · 离线失败轨迹评测闭环。",
+    mount(body, cardApi) {
+      const holder = document.createElement("div");
+      body.append(holder);
+      let unmount = null;
+      const render = () => {
+        const d = rsiState.data;
+        const tel = d?.telemetry || { total_turns: 0 };
+        const pendingSkills = (d?.skill_proposals || []).filter(p => p.status === "pending");
+        cardApi.setMeta(d ? `${tel.total_turns} 轮轨迹 · ${pendingSkills.length} 待审` : "读取中…");
+        if (window.BiscuitOpenUI?.mountEvolve) {
+          unmount = window.BiscuitOpenUI.mountEvolve(holder, {
+            state: { ...rsiState },
+            defaultVerify: conf?.verify || "",
+            actions: {
+              setTab: (nextTab) => { rsiState.tab = nextTab; render(); },
+              send: (action, extra) => sendRsi(action, extra),
+              insertDraft: (text) => insertComposerDraft(text),
+            },
+          });
+        }
+        requestAnimationFrame(() => syncDialogWindow(false));
+      };
+      cardApi.setRefresh(render);
+      cardApi.setCleanup?.(() => { if (unmount) unmount(); });
+      render();
+    },
+  });
+}
+
+function openStatusCard() {
+  openInlineCard({
+    key: "status",
+    cmd: "/status",
+    title: "工作台状态",
+    mount(body, cardApi) {
+      const facts = document.createElement("dl");
+      facts.className = "facts";
+      const put = (k, v) => {
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        dd.textContent = v || "—";
+        facts.append(dt, dd);
+      };
+      put("状态", $("s-state").textContent);
+      put("工作区", deskNow || "—");
+      put("权限模式", $("s-mode").textContent);
+      put("上下文", $("s-ctx").textContent);
+      put("费用", $("s-cost").textContent);
+      put("版本", $("s-ver").textContent);
+      body.append(facts);
+      const actions = document.createElement("div");
+      actions.className = "icard__actions";
+      const upd = document.createElement("button");
+      upd.type = "button";
+      upd.className = "act";
+      upd.textContent = "检查更新";
+      upd.onclick = () => { cardApi.close(false); triggerUpdateCheck(); };
+      actions.append(upd);
+      body.append(actions);
+    },
+  });
+}
+
+function openSheet(tab, opts = {}) {
+  if (tab === "models") {
+    closeInlineCard("pass", false);
+    const isClients = opts.view === "clients";
+    openInlineCard({
+      key: "models",
+      cmd: isClients ? "/clients" : "/models",
+      title: isClients ? SHEET_TITLES.clients : SHEET_TITLES.models,
+      mount(body) {
+        body.append(connectionHost);
+        showConnectionView(isClients ? "clients" : "hub");
+        if (online) send({ op: "models" });
+      },
+      onClose() {
+        showConnectionView(null);
+      },
+    });
+    return;
+  }
+  if (tab === "general") {
+    openSettingCard(opts.setting || "theme");
+    return;
+  }
+  openCatalogCard(tab);
 }
 
 const KIND_OF = { skills: "skill", tools: "tool", mcp: "mcp" };
 
 const THEMES = [
-  { key: "light", label: "浅色", about: "纯白底色、高对比黑字" },
-  { key: "dark", label: "深色", about: "纯黑底色、低眩光高对比" },
+  { key: "light", label: "浅色", about: "暖纸白底、高对比墨字（博客浅色）" },
+  { key: "dark", label: "深色", about: "炭黑底色、低眩光暖白（博客深色）" },
   { key: "system", label: "跟随系统", about: "随系统自动切换浅色与深色" },
 ];
 function theme() { return window.BiscuitTheme.preference; }
 function setTheme(name) { window.BiscuitTheme.set(name); }
 window.addEventListener("biscuit:theme", () => {
   if (term) term.options.theme = termTheme();
-  if (shelfOpen()) drawShelf();
+  refreshInlineCards();
+  if (!paletteEl.hidden) showPalette();
 });
 
 function revealDetail(pane) {
@@ -1988,6 +2825,11 @@ function showTalkSearch(on) {
 
 let conf = null;
 
+const VISUAL_MODES = [
+  { key: "auto", label: "自动", about: "适合动手探索时显示交互视图" },
+  { key: "off", label: "仅纯文本", about: "显示文字摘要" },
+];
+
 const SETTINGS = [
   { key: "theme", name: "外观", local: true,
     meta: () => (THEMES.find((t) => t.key === theme()) || THEMES[0]).label,
@@ -1996,6 +2838,8 @@ const SETTINGS = [
     about: "它动手之前要不要先问你" },
   { key: "style", name: "回答风格", meta: (c) => label(c.styles, c.style),
     about: "只影响它怎么说话，不换模型" },
+  { key: "visual_mode", name: "视觉回答", meta: (c) => label(VISUAL_MODES, c.visual_mode || "auto"),
+    about: "选择如何显示计算器、图表等交互回答" },
   { key: "helper", name: "旁活模型", meta: (c) => c.helper || "跟主模型一样",
     about: "压缩摘要、子 agent、网页提炼用哪条便宜的。省的是这些看不见的开销" },
   { key: "sandbox", name: "bash 沙箱", meta: (c) => c.sandbox.real
@@ -2060,6 +2904,9 @@ function drawSetting(pane, key) {
     pane.append(pickRow(c.mode, c.modes, (k) => tune("/mode " + k)));
   } else if (key === "style") {
     pane.append(pickRow(c.style, c.styles, (k) => tune("/style " + k)));
+  } else if (key === "visual_mode") {
+    pane.append(pickRow(c.visual_mode || "auto", VISUAL_MODES,
+      (key) => send({ op: "toggle", kind: "tool", name: "render_ui", on: key === "auto" })));
   } else if (key === "helper") {
     pane.append(pickRow(c.helper || "off",
       [{ key: "off", label: "跟主模型一样", about: "不额外省，也不多一条配置要管" }]
@@ -2125,29 +2972,11 @@ const PRESETS = [
 let modelAsk = 0;
 
 function selectShelfTab(tab) {
-  shelf.tab = tab;
-  shelf.find = "";
-  shelf.want = "";
-  $("shelf-find").value = "";
-  $("shelf-find").hidden = !FILTERED_SETTINGS.has(tab);
-  if (tab === "models") shelf.pick.models = MODEL_SETTINGS[0].name;
-  delete $("shelf-pane").parentElement.dataset.detail;
-  [...$("shelf-tabs").querySelectorAll(".tab")].forEach(button => {
-    const selected = button.dataset.tab === tab;
-    button.setAttribute("aria-selected", String(selected));
-    button.tabIndex = selected ? 0 : -1;
-  });
-  $("settings-panel").setAttribute("aria-labelledby", "settings-" + tab);
-  $("shelf-tabs").fluidHover?.refresh();
+  openSheet(tab);
 }
 
 function openGeneralSetting(name) {
-  selectShelfTab("general");
-  shelf.want = name;
-  shelf.pick.general = name;
-  showShelf(true);
-  drawShelf();
-  revealDetail($("shelf-pane"));
+  openSheet("general", { setting: name });
 }
 
 function modelForm(editing = "", onClose = () => {}) {
@@ -2450,7 +3279,7 @@ function drawPicks(modelRows, picks, got, refreshPicks) {
 }
 
 function gotModelList(ev) {
-  const form = [...$("shelf-pane").querySelectorAll(".form")]
+  const form = [...streamEl.querySelectorAll(".form")]
     .find(node => node.modelForm?.accepts(ev.ticket));
   form?.modelForm.receive(ev);
 }
@@ -2537,90 +3366,6 @@ function rowMeta(row) {
   return row.locked ? (row.label || "") + " · 常开" : (row.label || "");
 }
 
-function drawShelfPane(row) {
-  const pane = $("shelf-pane");
-  if (shelf.tab === "models" && row) {
-    if (!pane.contains(connectionHost)) pane.replaceChildren(connectionHost);
-    showConnectionView(row.view);
-    return;
-  }
-  showConnectionView(null);
-  pane.textContent = "";
-  if (!row) return;
-  if (shelf.tab === "general") {
-    const spec = SETTINGS.find((r) => r.name === row.name);
-    if (spec && (conf || spec.local)) drawSetting(pane, spec.key);
-    return;
-  }
-  const head = document.createElement("h2");
-  head.textContent = row.name;
-  pane.append(head);
-  const words = row.error || row.description || "";
-  if (words) {
-    const lead = document.createElement("p");
-    lead.className = "lead";
-    lead.textContent = words;
-    pane.append(lead);
-  }
-
-  const facts = document.createElement("dl");
-  facts.className = "facts";
-  const put = (k, v) => {
-    if (!v) return;
-    const dt = document.createElement("dt");
-    dt.textContent = k;
-    const dd = document.createElement("dd");
-    dd.textContent = v;
-    facts.append(dt, dd);
-  };
-  if (shelf.tab === "profiles") {
-    put("状态", row.on ? "正在用" : "没在用");
-    put("模型", row.model || "跟随当前模型");
-    put("文件", row.path);
-    pane.append(facts);
-    drawSoul(pane, row);
-    return;
-  }
-  put("状态", row.locked ? "常开（关不掉）" : row.on ? "开着" : "已关");
-  if (shelf.tab === "skills") {
-    put("来自", row.source);
-    put("文件", row.path);
-    put("正文", row.chars + " 字");
-    put("附属文件", (row.extras || []).join("、"));
-  } else if (shelf.tab === "tools") {
-    put("规则名", row.label);
-    put("参数", (row.args || []).join("、"));
-  } else {
-    put("工具", String(row.tools.length));
-  }
-  pane.append(facts);
-
-  if (shelf.tab === "mcp") {
-    if (!row.error) {
-      const why = document.createElement("p");
-      why.className = "lead";
-      why.textContent = row.on
-        ? "它的工具会挂给模型。关掉只是不挂，进程照旧起着（要不要起写在 mcp.json 里，改了得重启）。"
-        : "已关：它的工具不会挂给模型，模型也看不到这台服务器。";
-      pane.append(why);
-    }
-    const box = document.createElement("div");
-    box.className = "shelf__body-text";
-    box.textContent = row.tools.map((t) => t.name + (t.description ? " — " + t.description : ""))
-      .join("\n") || "（这台服务器没报出工具）";
-    pane.append(box);
-    return;
-  }
-  if (shelf.tab !== "skills") return;
-
-  const box = document.createElement("div");
-  box.className = "shelf__body-text";
-  const had = shelf.bodies[row.name];
-  box.textContent = had === undefined ? "读正文…" : had;
-  pane.append(box);
-  if (had === undefined) send({ op: "detail", kind: "skill", name: row.name });
-}
-
 function drawSoul(pane, row) {
   const box = document.createElement("textarea");
   box.className = "soul";
@@ -2670,28 +3415,6 @@ function drawSoul(pane, row) {
   }
   drawActs();
 }
-
-$("nav-shelf").onclick = () => showShelf(!shelfOpen());
-$("shelf-find").oninput = (e) => { shelf.find = e.target.value; drawShelf(); };
-$("shelf-tabs").onclick = (e) => {
-  const tab = e.target.closest(".tab");
-  if (!tab) return;
-  selectShelfTab(tab.dataset.tab);
-  drawShelf();
-};
-
-$("shelf-tabs").onkeydown = event => {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  const tabs = [...$("shelf-tabs").querySelectorAll(".tab")];
-  const current = tabs.indexOf(event.target);
-  if (current < 0) return;
-  event.preventDefault();
-  const step = event.key === "ArrowLeft" ? -1 : 1;
-  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
-    (current + step + tabs.length) % tabs.length;
-  tabs[next].click();
-  tabs[next].focus();
-};
 
 const DESK_KEY = "feiyu.desks";
 const DESK_MAX = 8;
@@ -2798,6 +3521,8 @@ function resetDeskView() {
   toolBlocks.clear();
   toolSeen.clear();
   agentBrand = false;
+  visualAnswers.clear();
+  clearInlineCards();
   streamEl.replaceChildren();
   followLatest(true);
   dropUnread();
@@ -2925,7 +3650,8 @@ function drawTalks(rows, current, newRequest) {
   if (pinsChanged) setPinned(pins);
   allTalks = rows;
   currentTalk = current;
-  renderTalks();
+  renderTalks(true);
+  refreshInlineCards();
 }
 
 function talkTitle(row) {
@@ -2940,7 +3666,8 @@ function findTalkFocus(key) {
   if (key) return $("side-talks").querySelector(`[data-talk-focus="${CSS.escape(key)}"]`);
 }
 
-function renderTalks() {
+function renderTalks(preserveMenu = false) {
+  const openMenu = preserveMenu ? talkFocusKey(talkActionTrigger) : "";
   const focused = talkFocusKey(talkActionTrigger || document.activeElement);
   closeTalkActions();
   const needle = $("find").value.trim().toLowerCase();
@@ -2972,7 +3699,9 @@ function renderTalks() {
   }
   $("topic-sections").replaceChildren(topics);
   $("talk-search-empty").hidden = !needle || !!(top.length || rest.length || $("topic-sections").childElementCount);
-  findTalkFocus(focused)?.focus();
+  const nextMenu = openMenu && findTalkFocus(openMenu);
+  if (nextMenu) nextMenu.click();
+  else findTalkFocus(focused)?.focus();
 }
 
 function drawTalkGroup(group, list, id, name, rows, searching, visible) {
@@ -3330,7 +4059,7 @@ document.addEventListener("feiyu:show-updates", () => {
 function syncDrawerFocus() {
   const sideLayer = drawerMode && document.body.dataset.side === "on";
   const fileLayer = COMPACT.matches && document.body.dataset.files === "on";
-  for (const panel of [conversation, $("shelf"), passStage]) panel.inert = sideLayer || fileLayer;
+  conversation.inert = sideLayer || fileLayer;
   $("side").inert = document.body.dataset.side === "off" || fileLayer && !sideLayer;
   const files = document.querySelector(".files-panel");
   if (files) files.inert = sideLayer;
@@ -3342,6 +4071,11 @@ function setSide(on, remember = !drawerMode, focus = false) {
   $("side-toggle").setAttribute("aria-expanded", String(on));
   $("scrim").hidden = !on || !drawerMode;
   syncDrawerFocus();
+  if (on && DESKTOP && innerWidth < 980) {
+    remember = true;
+    DESKTOP.core.invoke("resize_dialog", { width: 1120, height: Math.max(innerHeight, 700), anchor: "bottom", force: true }).catch(() => {});
+  }
+  syncFloatingChrome();
   if (focus && drawerMode) (on ? $("new-talk") : $("side-toggle")).focus();
   if (!remember) return;
   try { localStorage.setItem(SIDE_KEY, on ? "on" : "off"); } catch { /* 无痕窗口 */ }
@@ -3357,13 +4091,28 @@ function watchNarrow() {
   document.body.toggleAttribute("data-narrow", useDrawer);
   let preference;
   try { preference = localStorage.getItem(SIDE_KEY); } catch { /* Storage is optional. */ }
-  setSide(!useDrawer && preference !== "off", false);
+  setSide(!useDrawer && preference === "on", false);
+}
+
+function expandIfWorkbenchPanels() {
+  if ((document.body.dataset.files === "on" || document.body.dataset.side === "on") && DESKTOP && innerWidth < 980) {
+    DESKTOP.core.invoke("resize_dialog", { width: 1120, height: Math.max(innerHeight, 700), anchor: "bottom", force: true }).catch(() => {});
+  }
 }
 
 watchNarrow();
+expandIfWorkbenchPanels();
 NARROW.addEventListener("change", watchNarrow);
 COMPACT.addEventListener("change", watchNarrow);
-new MutationObserver(watchNarrow).observe(document.body, { attributes: true, attributeFilter: ["data-files"] });
+new MutationObserver(() => {
+  expandIfWorkbenchPanels();
+  syncFloatingChrome();
+  watchNarrow();
+  if (document.body.dataset.files !== "on" && document.body.dataset.floating === "1"
+      && (!document.activeElement || document.activeElement === document.body || !document.activeElement.getClientRects().length)) {
+    inputEl.focus();
+  }
+}).observe(document.body, { attributes: true, attributeFilter: ["data-files"] });
 $("side-toggle").onclick = () => setSide(document.body.dataset.side === "off", !drawerMode, true);
 $("scrim").onclick = () => { setSide(false); $("side-toggle").focus(); };
 
@@ -3394,24 +4143,21 @@ $("find").onkeydown = event => {
   $("toggle-find").focus();
 };
 
-if (DESKTOP?.platform === "win32") {
-  const syncTitleTheme = () => DESKTOP.core.invoke("title_theme", {
-    dark: document.documentElement.dataset.theme === "dark",
-  }).catch(() => {});
-  window.addEventListener("biscuit:theme", syncTitleTheme);
-  syncTitleTheme();
-} else if (DESKTOP) {
+if (DESKTOP) {
   const win = DESKTOP.window.getCurrentWindow();
   $("win-min").onclick = () => win.minimize();
   $("win-max").onclick = () => win.toggleMaximize();
   $("win-close").onclick = () => win.close();
+  $("float-min").onclick = () => win.minimize();
+  $("float-close").onclick = () => win.close();
+  DESKTOP.event.listen("feiyu://dialog-dir", ({ payload }) => applyGrowDir(payload));
   DESKTOP.event.listen("feiyu://window-maximized", ({ payload }) => {
     $("win-max").setAttribute("aria-label", payload ? "还原" : "最大化");
     $("win-max").querySelector("svg").innerHTML = payload
       ? '<path d="M6 6V3h7v7h-3M3 6h7v7H3z"/>' : '<rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/>';
   });
 } else {
-  ["win-min", "win-max", "win-close"].forEach((id) => { $(id).hidden = true; });
+  ["win-min", "win-max", "win-close", "float-min", "float-close"].forEach((id) => { $(id).hidden = true; });
   $("act-files").hidden = true;
 }
 
@@ -3624,6 +4370,13 @@ function submit() {
     text = (text ? text + "\n\n" : "") + "我上传了这些文件（相对工作区）：\n" + lines;
   }
   if (!text) return;
+  if (command && runLocalCommand(text)) {
+    inputEl.value = "";
+    grow();
+    hidePalette();
+    syncSubmit();
+    return;
+  }
   if (text === "/help") wantHelp = true;
   sendingPrompt = true;
   syncSubmit();
@@ -3654,6 +4407,178 @@ let palMoved = false;
 
 let cmdArgs = {};
 
+function triggerUpdateCheck() {
+  const trigger = $("bar-status").getClientRects().length ? $("bar-status") : $("side-status");
+  openStatus(trigger, true);
+  requestAnimationFrame(() => $("update-check-slot")?.querySelector("button")?.click());
+}
+
+const LOCAL_COMMANDS = [
+  { name: "/models", about: "管理已保存模型、添加 API 或编程套餐", keywords: "模型 api key 接入 连接", instant: true,
+    badge: () => {
+      const n = models?.rows?.filter(r => r.has_key).length || 0;
+      return n ? `${n} 个` : "未连接";
+    },
+    run: () => openSheet("models", { view: "hub" }) },
+  { name: "/pass", about: "Biscuit 订阅与额度管理", keywords: "订阅 会员 额度 pass", instant: true,
+    run: () => openBiscuitPass() },
+  { name: "/sessions", about: "切换历史会话或新建会话", keywords: "会话 历史 对话 列表 抽屉", instant: true,
+    badge: () => allTalks?.length ? `${allTalks.length}` : "Ctrl B",
+    run: () => { openSessionsCard(); return true; } },
+  { name: "/new", about: "新建空白对话，回到纯净对话框", keywords: "新建 清空 对话", instant: true,
+    badge: () => "Ctrl N", run: () => { startTalk(); return true; } },
+  { name: "/workspace", about: "切换项目工作区文件夹", keywords: "工作区 目录 项目 cd folder", instant: true,
+    badge: () => deskNow ? (String(deskNow).split(/[\\/]/).filter(Boolean).at(-1) || "") : "未选",
+    run: () => { openWorkspaceCard(); return true; } },
+  { name: "/find", about: "查找代码、符号与报错位置", keywords: "查找 搜索 代码 文件 符号", instant: true,
+    badge: () => "Ctrl P", run: () => openNavigator() },
+  { name: "/delivery", about: "交付验收与基准对比", keywords: "交付 验收 测试 基准", instant: true,
+    badge: () => "Ctrl ⇧ Y", run: () => studio?.open("delivery") },
+  { name: "/evolve", about: "自我进化（RSI）：技能反思、隔离代码自改与评测闭环", keywords: "自我进化 进化 反思 评测 rsi evolve self improve", instant: true,
+    badge: () => "RSI",
+    run: (arg) => {
+      const want = arg.trim().toLowerCase();
+      if (want.startsWith("reflect") || want.startsWith("harvest") || want.startsWith("eval")) return false;
+      openEvolveCard(want === "code" ? "code" : want === "evals" ? "evals" : "skills");
+      return true;
+    } },
+  { name: "/theme", about: "切换浅色、深色或跟随系统", keywords: "外观 主题 浅色 深色 暗黑 light dark", instant: true,
+    badge: () => (THEMES.find(t => t.key === theme()) || THEMES[0]).label,
+    sub: () => THEMES.map(t => ({ key: t.key, label: t.label, about: t.about, active: t.key === theme() })),
+    run: (arg) => {
+      const map = { light: "light", 浅色: "light", dark: "dark", 深色: "dark", system: "system", 跟随系统: "system" };
+      const picked = map[arg.trim().toLowerCase()] || map[arg.trim()];
+      if (!picked) { openSettingCard("theme"); return true; }
+      setTheme(picked);
+      const t = THEMES.find(x => x.key === picked);
+      echoInline("/theme", `已切换为${t ? t.label : picked}`);
+      return true;
+    } },
+  { name: "/visual", about: "切换交互式视觉回答（Intelligent UI）", keywords: "视觉 交互 卡片 图表 intelligent ui", instant: true,
+    badge: () => (VISUAL_MODES.find(v => v.key === (conf?.visual_mode || "auto")) || VISUAL_MODES[0]).label,
+    sub: () => VISUAL_MODES.map(v => ({ key: v.key, label: v.label, about: v.about, active: v.key === (conf?.visual_mode || "auto") })),
+    run: (arg) => {
+      const want = arg.trim().toLowerCase();
+      if (!want) { openSettingCard("visual_mode"); return true; }
+      if (["auto", "on", "自动"].includes(want)) {
+        send({ op: "toggle", kind: "tool", name: "render_ui", on: true });
+        echoInline("/visual", "已开启交互式视觉回答（自动）");
+        return true;
+      }
+      if (["off", "simple", "plain", "关", "关闭", "仅纯文本"].includes(want)) {
+        send({ op: "toggle", kind: "tool", name: "render_ui", on: false });
+        echoInline("/visual", "已切换为仅纯文本回答");
+        return true;
+      }
+      return false;
+    } },
+  { name: "/skills", about: "管理与开关技能", keywords: "技能 skill 开关", instant: true,
+    badge: () => shelf.data.skills.length ? String(shelf.data.skills.length) : "",
+    run: (arg) => {
+      if (arg.trim()) return false;
+      openSheet("skills");
+      return true;
+    } },
+  { name: "/tools", about: "管理与开关内置工具集", keywords: "工具 tool 开关", instant: true,
+    badge: () => shelf.data.tools.length ? String(shelf.data.tools.length) : "",
+    run: () => { openSheet("tools"); return true; } },
+  { name: "/mcp", about: "管理与开关 MCP 服务器", keywords: "mcp 服务器 插件 开关", instant: true,
+    badge: () => shelf.data.mcp.length ? String(shelf.data.mcp.length) : "",
+    run: (arg) => {
+      if (arg.trim()) return false;
+      openSheet("mcp");
+      return true;
+    } },
+  { name: "/profiles", about: "管理与切换人格配置档案", keywords: "档案 人格 角色 profile", instant: true,
+    badge: () => shelf.data.profiles.length ? String(shelf.data.profiles.length) : "",
+    run: () => { openSheet("profiles"); return true; } },
+  { name: "/clients", about: "官方客户端终端（Claude Code / Codex / Gemini）", keywords: "官方 客户端 终端 claude codex gemini", instant: true,
+    run: () => openSheet("models", { view: "clients" }) },
+  { name: "/status", about: "查看工作台状态、上下文与费用", keywords: "状态 费用 上下文 版本", instant: true,
+    run: () => { openStatusCard(); return true; } },
+  { name: "/terminal", about: "打开或收起内置终端", keywords: "终端 bash shell", instant: true,
+    badge: () => "Ctrl `", run: () => { showTerm(!termOn); return true; } },
+  { name: "/files", about: "打开或收起工作区文件预览", keywords: "文件 预览 目录", instant: true,
+    badge: () => "Ctrl ⇧ E", run: () => { $("act-files").click(); return true; } },
+  { name: "/update", about: "检查 Biscuit 更新", keywords: "更新 升级 版本", instant: true,
+    run: () => { triggerUpdateCheck(); return true; } },
+  { name: "/hide", about: "最小化 Biscuit 对话框", keywords: "最小化 隐藏 minimize hide", instant: true,
+    run: () => { DESKTOP?.window?.getCurrentWindow()?.minimize(); return true; } },
+  { name: "/quit", about: "退出 Biscuit", keywords: "退出 关闭 exit quit close", instant: true,
+    run: () => { DESKTOP?.window?.getCurrentWindow()?.close(); return true; } },
+];
+
+const LOCAL_MAP = new Map(LOCAL_COMMANDS.map(c => [c.name, c]));
+const SHEET_FOR_BARE_CMD = {
+  "/mode": "mode",
+  "/style": "style",
+  "/helper": "helper",
+  "/sandbox": "sandbox",
+  "/allow": "allow",
+  "/memory": "memory",
+  "/verify": "verify",
+};
+
+function commandBadge(name) {
+  const local = LOCAL_MAP.get(name);
+  if (local?.badge) return local.badge() || "";
+  if (!conf) return "";
+  if (name === "/mode") return label(conf.modes, conf.mode);
+  if (name === "/style") return label(conf.styles, conf.style);
+  if (name === "/sandbox") return conf.sandbox?.real || "";
+  if (name === "/helper") return conf.helper || "同主模型";
+  if (name === "/verify") return conf.verify ? "已配" : "未配";
+  if (name === "/allow") return conf.allow?.length ? `${conf.allow.length} 条` : "";
+  if (name === "/memory") return conf.memory?.length ? `${conf.memory.length} 条` : "";
+  return "";
+}
+
+function allPaletteCommands() {
+  const seen = new Set(LOCAL_COMMANDS.map(c => c.name));
+  const merged = [...LOCAL_COMMANDS];
+  for (const c of commands) {
+    if (seen.has(c.name)) continue;
+    seen.add(c.name);
+    merged.push(c);
+  }
+  return merged;
+}
+
+function runLocalCommand(text) {
+  const trimmed = text.trim();
+  const space = trimmed.indexOf(" ");
+  const head = space < 0 ? trimmed : trimmed.slice(0, space);
+  const rest = space < 0 ? "" : trimmed.slice(space + 1).trim();
+  const local = LOCAL_MAP.get(head);
+  if (local) {
+    const handled = local.run(rest);
+    return handled !== false;
+  }
+  if (!rest && SHEET_FOR_BARE_CMD[head]) {
+    openSheet("general", { setting: SHEET_FOR_BARE_CMD[head] });
+    return true;
+  }
+  return false;
+}
+
+function toggleCommandPalette() {
+  if (drawerMode && document.body.dataset.side === "on") setSide(false, false);
+  if (!paletteEl.hidden && inputEl.value === "/") {
+    inputEl.value = "";
+    grow();
+    hidePalette();
+    inputEl.focus();
+    return;
+  }
+  if (!inputEl.value.startsWith("/")) {
+    inputEl.value = "/";
+    grow();
+  }
+  inputEl.focus();
+  inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+  showPalette();
+}
+
 let mention = null;
 function mentionAt() {
   const before = inputEl.value.slice(0, inputEl.selectionStart);
@@ -3665,23 +4590,60 @@ function mentionAt() {
   return { at, typed };
 }
 
+function subOptionsFor(head) {
+  const local = LOCAL_MAP.get(head);
+  if (local?.sub) return local.sub();
+  const list = cmdArgs[head] || [];
+  if (!list.length) return [];
+  return list.map(a => {
+    let about = head.slice(1);
+    let active = false;
+    if (head === "/mode") { about = label(conf?.modes, a) || "权限模式"; active = conf?.mode === a; }
+    else if (head === "/style") { about = label(conf?.styles, a) || "回答风格"; active = conf?.style === a; }
+    else if (head === "/sandbox") { about = "bash 沙箱"; active = conf?.sandbox?.want === a; }
+    else if (head === "/helper") { about = a === "off" ? "跟主模型一样" : "旁活模型"; active = (conf?.helper || "off") === a; }
+    else if (head === "/model") {
+      const row = models?.rows?.find(r => r.name === a);
+      about = row ? modelSource(row) : "切换模型";
+      active = !!row?.using;
+    }
+    return { key: a, label: a, about, active };
+  });
+}
+
 function showPalette() {
   const typed = inputEl.value;
   if (!typed.startsWith("/") || typed.includes("\n")) return showMentions();
   const cut = typed.indexOf(" ");
   if (cut < 0) {
-    palItems = commands
-      .filter((c) => c.name.startsWith(typed))
-      .map((c) => ({ text: c.name, name: c.name, about: c.about, whole: false }));
-    palItems.sort((a, b) => (b.name === typed) - (a.name === typed));
+    const q = typed.slice(1).toLowerCase();
+    const list = allPaletteCommands();
+    palItems = list
+      .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.about || "").toLowerCase().includes(q)
+        || (c.keywords || "").toLowerCase().includes(q))
+      .map((c) => ({
+        text: c.name, name: c.name, about: c.about, badge: commandBadge(c.name),
+        whole: false, instant: !!c.instant, hasSub: !!subOptionsFor(c.name).length,
+      }));
+    palItems.sort((a, b) => (b.name === typed) - (a.name === typed)
+      || (b.name.startsWith(typed) - a.name.startsWith(typed)));
   } else {
     const head = typed.slice(0, cut);
-    const rest = typed.slice(cut + 1);
-    if (rest.includes(" ")) return hidePalette();      // 参数超过一个词就不猜了
-    palItems = (cmdArgs[head] || [])
-      .filter((a) => a.startsWith(rest))
-      .map((a) => ({ text: head + " " + a, name: a, about: head.slice(1), whole: true }));
-    palItems.sort((a, b) => (b.name === rest) - (a.name === rest));
+    const rest = typed.slice(cut + 1).toLowerCase();
+    if (rest.includes(" ")) return hidePalette();
+    palItems = subOptionsFor(head)
+      .filter((o) => !rest || o.key.toLowerCase().startsWith(rest) || (o.label || "").toLowerCase().includes(rest)
+        || (o.about || "").toLowerCase().includes(rest))
+      .map((o) => ({
+        text: head + " " + o.key,
+        name: o.label && o.label !== o.key ? `${o.label} (${o.key})` : o.key,
+        about: o.about || head.slice(1),
+        badge: o.active ? "当前" : "",
+        active: !!o.active,
+        whole: true,
+        exec: true,
+      }));
+    palItems.sort((a, b) => (b.text === typed) - (a.text === typed));
   }
   return paint();
 }
@@ -3709,7 +4671,8 @@ function paint() {
     el.setAttribute("role", "option");
     el.setAttribute("aria-selected", n === palIndex ? "true" : "false");
     el.innerHTML = `<span class="palette__name">${esc(c.name)}</span>` +
-                   `<span class="palette__about">${esc(c.about)}</span>`;
+                   `<span class="palette__about">${esc(c.about || "")}</span>` +
+                   (c.badge ? `<span class="palette__badge" data-active="${c.active ? "1" : "0"}">${esc(c.badge)}</span>` : "<span></span>");
     el.onmousedown = (e) => { e.preventDefault(); pick(n); };
     return el;
   }));
@@ -3730,9 +4693,13 @@ function hidePalette() {
   palMoved = false;
 }
 
-function hideSoft(el) { el.hidden = true; }
+function hideSoft(el) {
+  el.hidden = true;
+  syncDialogWindow(false);
+}
 function showSoft(el) {
   el.hidden = false;
+  syncDialogWindow(true);
   positionMenu(el);
 }
 
@@ -3743,21 +4710,31 @@ function positionMenu(el) {
   const anchor = (el === modelsEl ? modelPill : inputEl).getBoundingClientRect();
   const above = box.top - Math.max(12, area.top + 12) - 8;
   const below = Math.min(innerHeight - 12, area.bottom - 12) - box.bottom - 8;
-  const flip = above < Math.min(el.scrollHeight, 250) && below > above;
+  const floating = document.body.dataset.floating === "1";
+  const centeredPrompt = !floating && conversation.hasAttribute("data-welcome") && !conversation.hasAttribute("data-terminal");
+  const flip = floating
+    ? dialogGrowDir === "down"
+    : centeredPrompt
+      ? (below >= 120 || below >= above)
+      : (above < Math.min(el.scrollHeight, 250) && below > above);
   el.toggleAttribute("data-below", flip);
-  el.style.setProperty("--menu-height", Math.max(32, Math.min(300, flip ? below : above)) + "px");
+  const avail = flip ? below : above;
+  el.style.setProperty("--menu-height", Math.max(32, Math.min(300, avail)) + "px");
   const left = (anchor.left + anchor.right - el.offsetWidth) / 2 - box.left;
   el.style.setProperty("--menu-left", Math.max(0, Math.min(left, box.width - el.offsetWidth)) + "px");
 }
 
 $("attach").onclick = () => $("file").click();
 const menuSize = new ResizeObserver(() => {
+  syncFloatingChrome();
   [modelsEl, paletteEl].forEach(positionMenu);
   inputEl.toggleAttribute("data-multiline", inputEl.offsetHeight > 25);
+  syncDialogWindow(false);
 });
 menuSize.observe(conversation);
 menuSize.observe($("composer"));
 menuSize.observe(inputEl);
+window.addEventListener("resize", () => { syncFloatingChrome(); });
 
 function pick(n) {
   const chosen = palItems[n];
@@ -3772,6 +4749,24 @@ function pick(n) {
     inputEl.setSelectionRange(head.length, head.length);
     grow();
     if (folder) showPalette();      // 补到目录就接着往下一层补
+    return;
+  }
+  if (chosen.instant || chosen.exec) {
+    hidePalette();
+    inputEl.value = "";
+    grow();
+    if (!runLocalCommand(chosen.text)) {
+      inputEl.value = chosen.text;
+      grow();
+      submit();
+    }
+    return;
+  }
+  if (!chosen.whole && SHEET_FOR_BARE_CMD[chosen.text]) {
+    hidePalette();
+    inputEl.value = "";
+    grow();
+    runLocalCommand(chosen.text);
     return;
   }
   inputEl.value = chosen.whole ? chosen.text : chosen.text + " ";
@@ -3803,7 +4798,13 @@ inputEl.addEventListener("keydown", (e) => {
       return showPalette();
     }
     if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); return pick(palIndex); }
-    if (e.key === "Enter" && !e.shiftKey && palMoved) { e.preventDefault(); return pick(palIndex); }
+    if (e.key === "Enter" && !e.shiftKey) {
+      const chosen = palItems[palIndex];
+      if (palMoved || chosen?.instant || chosen?.exec || chosen?.hasSub || inputEl.value.trim() !== chosen?.text) {
+        e.preventDefault();
+        return pick(palIndex);
+      }
+    }
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -3894,8 +4895,8 @@ function openModels(on) {
   const manage = document.createElement("button");
   manage.className = "manage-connections";
   manage.type = "button";
-  manage.textContent = "管理模型与订阅…";
-  manage.onclick = openConnections;
+  manage.textContent = "管理模型…";
+  manage.onclick = () => openConnections("hub");
   actions.append(passBtn, manage);
   card.append(menu.box, menu.list, menu.foot, actions);
   modelsEl.append(card);
@@ -4021,13 +5022,10 @@ document.addEventListener("keydown", event => {
       setSide(false, !drawerMode, true);
     } else if (innerWidth < 760 && document.body.dataset.files === "on") {
       $("act-files").click();
-      $("act-files").focus();
-    } else if (shelfOpen()) {
+      requestAnimationFrame(() => ($("act-files").getClientRects().length ? $("act-files") : inputEl).focus());
+    } else if (inlineCards.size > 0) {
       event.preventDefault();
-      showShelf(false);
-    } else if (passOpen()) {
-      event.preventDefault();
-      showBiscuitPass(false);
+      closeTopInlineCard(true);
     } else if (terminal) { showTerm(false); $("act-term").focus(); }
     else if (busy) interrupt();
     return;
@@ -4036,7 +5034,7 @@ document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && !event.repeat) {
     if (key.toLowerCase() === "p" && !terminal && !event.shiftKey) { event.preventDefault(); openNavigator(); }
     if (key.toLowerCase() === "y" && !terminal && event.shiftKey) { event.preventDefault(); studio?.open("delivery"); }
-    if (key === "k") { event.preventDefault(); showShelf(!shelfOpen()); }
+    if (key.toLowerCase() === "k") { event.preventDefault(); toggleCommandPalette(); }
     if (key === "n") { event.preventDefault(); $("new-talk").click(); }
     if (key === "b") { event.preventDefault(); $("side-toggle").click(); }
     if (key === "`") { event.preventDefault(); showTerm(!termOn); }
@@ -4192,7 +5190,10 @@ document.addEventListener("selectionchange", () => {
 });
 let selectedTurn = null;
 
-const chatSize = new ResizeObserver(() => keepBottom(follow));
+const chatSize = new ResizeObserver(() => {
+  keepBottom(follow);
+  syncDialogWindow(false);
+});
 chatSize.observe(sheetEl);
 chatSize.observe(streamEl);
 document.fonts.ready.then(() => { keepBottom(follow); if (termOn) refitTerminal(); });
@@ -4235,10 +5236,24 @@ document.addEventListener("biscuit:mention", ({ detail }) => {
   if (detail?.path && !pathSwitch) studio?.mention(detail.path, detail.lines);
 });
 
+function insertComposerDraft(text) {
+  if (shelfOpen()) showShelf(false);
+  if (passOpen()) showBiscuitPass(false);
+  if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
+  const [start, end] = savedCaret && savedCaret[1] <= inputEl.value.length
+    ? savedCaret : [inputEl.selectionStart, inputEl.selectionEnd];
+  savedCaret = null;
+  const space = start && !/\s/.test(inputEl.value[start - 1]) ? " " : "";
+  inputEl.setRangeText(space + text, start, end, "end");
+  inputEl.focus();
+  inputEl.dispatchEvent(new Event("input"));
+}
+
 studio = window.createBiscuitStudio?.(welcome, {
   send: (...args) => send(...args),
   termTheme, pickDesk, openConnections, mountModelForm, modelSource,
-  openBiscuitPass, closeBiscuitPass: () => showBiscuitPass(false), passHost: $("pass-panel"),
+  openBiscuitPass, closeBiscuitPass: () => showBiscuitPass(false), passHost: passPortalHost,
+  mountPanel: mountStudioPanel, unmountPanel: unmountStudioPanel,
   setupVerify: () => openGeneralSetting("校验命令"),
   dismissLayers() {
     if (drawerMode) setSide(false, false);
@@ -4247,15 +5262,7 @@ studio = window.createBiscuitStudio?.(welcome, {
     closeStatus();
     document.dispatchEvent(new Event("feiyu:close-thinking"));
   },
-  draft(text) {
-    if (shelfOpen()) showShelf(false);
-    if (passOpen()) showBiscuitPass(false);
-    if (COMPACT.matches && document.body.dataset.files === "on") $("act-files").click();
-    const space = inputEl.selectionStart && !/\s/.test(inputEl.value[inputEl.selectionStart-1]) ? " " : "";
-    inputEl.setRangeText(space + text, inputEl.selectionStart, inputEl.selectionEnd, "end");
-    inputEl.focus();
-    inputEl.dispatchEvent(new Event("input"));
-  },
+  draft: insertComposerDraft,
 });
 syncHello();
 syncSubmit();

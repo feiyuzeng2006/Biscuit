@@ -9,12 +9,12 @@ export async function checkModelForm(page) {
     const check = (ok, name) => { if (!ok) throw new Error(name); passed.push(name); };
     const response = ticket => gotModelList({ ticket, ok: true, rows: [{ id: 'old-provider-model' }] });
     const mount = (name = '') => {
-      const pane = $('shelf-pane');
+      const host = document.querySelector('[data-icard-key="models"] .icard__body') || streamEl;
       const form = modelForm(name, () => {
         form.modelForm.invalidate();
         form.remove();
       });
-      pane.replaceChildren(form);
+      host.replaceChildren(form);
       return form;
     };
     const button = (form, text) => [...form.querySelectorAll('button')].find(b => b.textContent === text);
@@ -99,7 +99,7 @@ export async function checkModelForm(page) {
       return passed;
     } finally {
       send = original.send; models = original.models; savingModel = original.savingModel;
-      drawShelf();
+      closeInlineCard('models', false);
     }
   });
   assert.equal(passed.length, 18);

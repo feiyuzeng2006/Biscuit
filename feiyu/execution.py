@@ -38,11 +38,14 @@ class Executor:
 
     def spec(self, name):
         from .tools import TOOL_SCHEMAS
+        from .visual_answer import NAME as visual_tool
         remote = name in self.box.mcp.tools
         schemas = self.box.mcp.schemas() if remote else TOOL_SCHEMAS
         schema = next((s['input_schema'] for s in schemas if s['name'] == name), None)
         if schema is None:
             return None
+        if name == visual_tool and not remote:
+            return ToolSpec(schema, scope='conversation', effects='presentation', network='none')
         return ToolSpec(schema, scope='external' if remote else 'workspace',
                         effects='read/network' if name in PARALLEL_SAFE and not remote else 'unknown/write',
                         concurrency='parallel' if name in PARALLEL_SAFE and not remote else 'serial')

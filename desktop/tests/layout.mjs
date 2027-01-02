@@ -36,7 +36,7 @@ export async function checkLayout(application,page,content) {
       for (const open of [false,true]) {
         if (await page.locator('body').getAttribute('data-files') !== (open?'on':'off')) await page.locator('#act-files').click();
         await expect(page.locator('.files-panel'))[open?'toBeVisible':'toBeHidden']();
-        if (!open) await expect(page.locator('#nav-shelf')).toBeVisible();
+        if (!open && await page.locator('body').getAttribute('data-side') === 'on') await expect(page.locator('#side-status')).toBeVisible();
         await page.locator('#input').fill('布局输入 中文 😀');
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         const g = await retainLayout(page,`${content}-${width}x${height}-${open?'on':'off'}`);
@@ -53,9 +53,12 @@ export async function checkLayout(application,page,content) {
           expect(r.y+r.height).toBeLessThanOrEqual(g.height+1);
         }
         const composer = g.rects['.composer'];
-        const reading = g.rects['.stream'];
-        expect(Math.abs(composer.x - reading.x)).toBeLessThanOrEqual(1);
-        expect(Math.abs(composer.x + composer.width - reading.x - reading.width)).toBeLessThanOrEqual(1);
+        const reading = g.rects['.sheet'];
+        const isPrompt = await page.locator('body').getAttribute('data-stage') === 'prompt';
+        if (!isPrompt) {
+          expect(Math.abs(composer.x - reading.x)).toBeLessThanOrEqual(1);
+          expect(Math.abs(composer.x + composer.width - reading.x - reading.width)).toBeLessThanOrEqual(1);
+        }
         if (width === 1440 && !open) {
           expect(Math.abs(composer.width - 720)).toBeLessThanOrEqual(2);
         }
@@ -71,7 +74,7 @@ export async function checkLayout(application,page,content) {
         await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1098, 768));
         await expect(page.locator('#side-toggle')).toHaveAttribute('aria-expanded', 'false');
         await page.locator('#side-toggle').click();
-        await expect(page.locator('#nav-shelf')).toBeVisible();
+        await expect(page.locator('#side-status')).toBeVisible();
         await page.keyboard.press('Escape');
         await expect(page.locator('#side-toggle')).toBeFocused();
         expect(await page.evaluate(() => localStorage.getItem('feiyu.side'))).toBe('on');
@@ -177,7 +180,9 @@ export async function checkZoom(application, page) {
     }
     await page.keyboard.press('Escape');
     await expect(file).toBeHidden();
-    await expect(page.locator('#act-files')).toBeFocused();
+    await expect(page.locator('body[data-floating="1"]').count().then(n => n ? input : page.locator('#act-files')).then(l => l)).toBeDefined();
+    if (await page.locator('body').getAttribute('data-floating') === '1') await expect(input).toBeFocused();
+    else await expect(page.locator('#act-files')).toBeFocused();
     await fs.writeFile(path.join(root, 'stargaze-native-zoom.json'), JSON.stringify(reports, null, 2));
   } finally {
     await application.evaluate(({ BrowserWindow }, previous) => {

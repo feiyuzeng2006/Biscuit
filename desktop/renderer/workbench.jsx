@@ -5,6 +5,7 @@ import { ArrowLeft, AtSign, File, Folder, RefreshCw, X } from 'lucide-react';
 import { lineAt, lineOffsets, PreviewCode } from './preview-code.jsx';
 import { UpdateNotice } from './updates.jsx';
 import './studio.jsx';
+import './openui-surface.jsx';
 import './workbench.css';
 
 const desktop = window.feiyuDesktop;

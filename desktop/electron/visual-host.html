@@ -1,0 +1,1078 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <!-- A static document so the app's self-only script policy stays intact. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src about:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>交互视图</title>
+  <style>html, body { margin: 0; height: 100%; overflow: hidden; } iframe { display: block; border: 0; width: 100%; height: 100%; }</style>
+</head>
+<body>
+<script>
+'use strict';
+const widgetPolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none';";
+let child;
+let bootstrapSecret;
+let port;
+let theme;
+
+function startWidget(answer, initialTheme, language, secret) {
+  document.currentScript.remove();
+  const root = document.getElementById('widget');
+  const channel = new MessageChannel();
+  const post = channel.port2.postMessage.bind(channel.port2);
+  parent.postMessage({ type: 'biscuit-ui:port', secret }, '*', [channel.port1]);
+  const closest = Function.call.bind(Element.prototype.closest);
+  const getAttribute = Function.call.bind(Element.prototype.getAttribute);
+  const contains = Function.call.bind(Node.prototype.contains);
+
+  // This offline document has no need for peer connections even without media permissions.
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+    Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false });
+  }
+
+  function applyTheme(value) {
+    const { dataset, style } = document.documentElement;
+    dataset.theme = value.name;
+    for (const [key, color] of Object.entries(value.tokens)) style.setProperty(key, color);
+  }
+
+  applyTheme(initialTheme);
+  document.documentElement.lang = language;
+  document.title = answer.title;
+  channel.port2.onmessage = ({ data }) => applyTheme(data);
+
+  window.addEventListener('click', event => {
+    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    const button = closest(event.target, 'button[data-biscuit-draft]:enabled');
+    if (!button || !contains(root, button)) return;
+    const text = getAttribute(button, 'data-biscuit-draft');
+    if (text) post({ type: 'biscuit-ui:draft', text });
+  }, { capture: true });
+
+  // Safe recursive-descent math evaluator (zero eval / Function).
+  function evalMath(expr, vars) {
+    const src = String(expr || '');
+    let pos = 0;
+    let depth = 0;
+    const funcs = {
+      min: Math.min, max: Math.max, abs: Math.abs, round: Math.round,
+      floor: Math.floor, ceil: Math.ceil, pow: Math.pow, sqrt: Math.sqrt,
+      log: Math.log, log10: Math.log10, exp: Math.exp,
+      clamp: (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    };
+    const skip = () => { while (pos < src.length && /\s/.test(src[pos])) pos++; };
+    const peek = () => { skip(); return src[pos] || ''; };
+    const match = s => { skip(); if (src.startsWith(s, pos)) { pos += s.length; return true; } return false; };
+    function parseTernary() {
+      let left = parseOr();
+      if (match('?')) {
+        const a = parseTernary();
+        if (!match(':')) return NaN;
+        const b = parseTernary();
+        return left ? a : b;
+      }
+      return left;
+    }
+    function parseOr() {
+      let left = parseAnd();
+      while (match('||')) { const right = parseAnd(); left = (left || right) ? 1 : 0; }
+      return left;
+    }
+    function parseAnd() {
+      let left = parseCmp();
+      while (match('&&')) { const right = parseCmp(); left = (left && right) ? 1 : 0; }
+      return left;
+    }
+    function parseCmp() {
+      let left = parseAdd();
+      for (;;) {
+        if (match('<=')) left = left <= parseAdd() ? 1 : 0;
+        else if (match('>=')) left = left >= parseAdd() ? 1 : 0;
+        else if (match('==')) left = left === parseAdd() ? 1 : 0;
+        else if (match('!=')) left = left !== parseAdd() ? 1 : 0;
+        else if (match('<')) left = left < parseAdd() ? 1 : 0;
+        else if (match('>')) left = left > parseAdd() ? 1 : 0;
+        else break;
+      }
+      return left;
+    }
+    function parseAdd() {
+      let left = parseMul();
+      for (;;) {
+        if (match('+')) left += parseMul();
+        else if (match('-')) left -= parseMul();
+        else break;
+      }
+      return left;
+    }
+    function parseMul() {
+      let left = parsePow();
+      for (;;) {
+        if (match('*')) left *= parsePow();
+        else if (match('/')) left /= parsePow();
+        else if (match('%')) left %= parsePow();
+        else break;
+      }
+      return left;
+    }
+    function parsePow() {
+      const base = parseUnary();
+      if (match('^')) return Math.pow(base, parsePow());
+      return base;
+    }
+    function parseUnary() {
+      if (match('+')) return parseUnary();
+      if (match('-')) return -parseUnary();
+      if (match('!')) return parseUnary() ? 0 : 1;
+      return parsePrimary();
+    }
+    function parsePrimary() {
+      if (++depth > 80) return NaN;
+      try {
+        skip();
+        if (match('(')) {
+          const v = parseTernary();
+          return match(')') ? v : NaN;
+        }
+        const num = /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(src.slice(pos));
+        if (num) { pos += num[0].length; return Number(num[0]); }
+        const id = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(pos));
+        if (id) {
+          pos += id[0].length;
+          const name = id[0];
+          if (match('(')) {
+            const fn = funcs[name];
+            const args = [];
+            if (!match(')')) {
+              do { args.push(parseTernary()); } while (match(','));
+              if (!match(')')) return NaN;
+            }
+            return fn ? fn(...args) : NaN;
+          }
+          if (name === 'PI') return Math.PI;
+          if (name === 'E') return Math.E;
+          return Object.prototype.hasOwnProperty.call(vars, name) ? Number(vars[name]) : NaN;
+        }
+        return NaN;
+      } finally { depth--; }
+    }
+    const result = parseTernary();
+    skip();
+    return pos === src.length && Number.isFinite(result) ? result : NaN;
+  }
+
+  function formatNumber(n, decimals = 2) {
+    if (!Number.isFinite(n)) return '—';
+    const factor = Math.pow(10, decimals);
+    const rounded = Math.round(n * factor) / factor;
+    return rounded.toLocaleString('zh-CN', { maximumFractionDigits: decimals });
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function svgEl(tag, attrs = {}) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  }
+
+  const toneColor = tone => ({
+    blue: 'var(--blue)',
+    accent: 'var(--accent)',
+    ok: 'var(--ok)',
+    alert: 'var(--alert)',
+    muted: 'var(--muted)',
+    neutral: 'var(--soft)',
+  }[tone] || 'var(--blue)');
+
+  let uid = 0;
+
+  function renderChart(container, spec) {
+    container.replaceChildren();
+    const wrap = el('section', 'bui-section bui-chart');
+    const head = el('div', 'bui-chart__head');
+    if (spec.title) head.append(el('h3', 'bui-title', spec.title));
+    const readout = el('div', 'bui-readout');
+    readout.setAttribute('aria-live', 'polite');
+    head.append(readout);
+    wrap.append(head);
+
+    const hiddenSeries = new Set();
+    const series = spec.series || [];
+    const labels = spec.labels || [];
+    const unit = spec.unit ? ' ' + spec.unit : '';
+
+    const legend = el('div', 'bui-legend');
+    if (series.length > 1 || spec.kind === 'donut') {
+      const items = spec.kind === 'donut'
+        ? labels.map((label, i) => ({ name: label, tone: ['blue', 'ok', 'accent', 'alert', 'muted'][i % 5], index: i }))
+        : series.map((s, i) => ({ name: s.name, tone: s.tone || ['blue', 'ok', 'accent', 'alert', 'muted'][i % 5], index: i }));
+      for (const item of items) {
+        const btn = el('button', 'bui-legend__item');
+        btn.type = 'button';
+        btn.setAttribute('aria-pressed', 'true');
+        const dot = el('span', 'bui-legend__dot');
+        dot.style.background = toneColor(item.tone);
+        btn.append(dot, el('span', '', item.name));
+        btn.onclick = () => {
+          if (spec.kind === 'donut') {
+            selectIndex(item.index);
+            return;
+          }
+          if (hiddenSeries.has(item.index)) hiddenSeries.delete(item.index);
+          else if (hiddenSeries.size < series.length - 1) hiddenSeries.add(item.index);
+          btn.setAttribute('aria-pressed', String(!hiddenSeries.has(item.index)));
+          drawSvg();
+        };
+        legend.append(btn);
+      }
+      wrap.append(legend);
+    }
+
+    const stage = el('div', 'bui-chart__stage');
+    wrap.append(stage);
+    if (spec.note) wrap.append(el('p', 'bui-note', spec.note));
+    container.append(wrap);
+
+    let activeIndex = Math.max(0, labels.length - 1);
+
+    function setReadout(idx) {
+      readout.replaceChildren();
+      if (idx < 0 || idx >= labels.length) return;
+      readout.append(el('strong', '', labels[idx]));
+      if (spec.kind === 'donut') {
+        const vals = series[0]?.values || [];
+        const total = vals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+        const v = Math.max(0, vals[idx] || 0);
+        const pct = formatNumber((v / total) * 100, 1) + '%';
+        readout.append(el('span', 'bui-readout__item', `${formatNumber(v)}${unit} (${pct})`));
+        return;
+      }
+      series.forEach((s, si) => {
+        if (hiddenSeries.has(si)) return;
+        const item = el('span', 'bui-readout__item');
+        const dot = el('span', 'bui-legend__dot');
+        dot.style.background = toneColor(s.tone || ['blue', 'ok', 'accent', 'alert', 'muted'][si % 5]);
+        item.append(dot, document.createTextNode(`${series.length > 1 ? s.name + ' ' : ''}${formatNumber(s.values[idx])}${unit}`));
+        readout.append(item);
+      });
+    }
+
+    let selectIndex = idx => { activeIndex = idx; setReadout(idx); };
+
+    function drawSvg() {
+      stage.replaceChildren();
+      const visible = series.map((s, i) => ({ s, i })).filter(({ i }) => !hiddenSeries.has(i));
+      if (!visible.length || !labels.length) return;
+
+      if (spec.kind === 'donut') {
+        const vals = series[0].values.map(v => Math.max(0, v));
+        const total = vals.reduce((a, b) => a + b, 0) || 1;
+        const svg = svgEl('svg', { viewBox: '0 0 220 180', class: 'bui-svg bui-svg--donut', role: 'group', 'aria-label': spec.title || '环形图' });
+        const cx = 110, cy = 90, r = 64, sw = 22;
+        const circ = 2 * Math.PI * r;
+        let offset = 0;
+        const slices = [];
+        const centerVal = svgEl('text', { x: cx, y: cy - 2, 'text-anchor': 'middle', class: 'bui-donut-val' });
+        const centerLab = svgEl('text', { x: cx, y: cy + 16, 'text-anchor': 'middle', class: 'bui-donut-lab' });
+        vals.forEach((v, idx) => {
+          const frac = v / total;
+          const dash = Math.max(1, frac * circ - 2);
+          const circle = svgEl('circle', {
+            cx, cy, r, fill: 'none', stroke: toneColor(['blue', 'ok', 'accent', 'alert', 'muted'][idx % 5]),
+            'stroke-width': sw, 'stroke-dasharray': `${dash} ${circ}`,
+            'stroke-dashoffset': String(-offset),
+            transform: `rotate(-90 ${cx} ${cy})`,
+            class: 'bui-slice', tabindex: '0', role: 'button',
+            'aria-label': `${labels[idx]}: ${formatNumber(v)}${unit}`,
+          });
+          offset += frac * circ;
+          circle.addEventListener('mouseenter', () => selectIndex(idx));
+          circle.addEventListener('focus', () => selectIndex(idx));
+          circle.addEventListener('click', () => selectIndex(idx));
+          slices.push(circle);
+          svg.append(circle);
+        });
+        svg.append(centerVal, centerLab);
+        selectIndex = idx => {
+          activeIndex = idx;
+          slices.forEach((c, i) => c.setAttribute('stroke-width', i === idx ? String(sw + 4) : String(sw)));
+          centerVal.textContent = formatNumber(vals[idx]) + unit;
+          centerLab.textContent = labels[idx];
+          setReadout(idx);
+        };
+        stage.append(svg);
+        selectIndex(Math.min(activeIndex, labels.length - 1));
+        return;
+      }
+
+      const W = 560, H = 200;
+      const pad = { top: 18, right: 16, bottom: 28, left: 48 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+      const allVals = visible.flatMap(({ s }) => s.values);
+      let minV = Math.min(0, ...allVals);
+      let maxV = Math.max(...allVals);
+      if (maxV === minV) maxV = minV + 1;
+      const span = maxV - minV;
+      maxV += span * 0.08;
+      if (minV < 0) minV -= span * 0.08;
+      const yOf = v => pad.top + plotH - ((v - minV) / (maxV - minV)) * plotH;
+      const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, class: 'bui-svg', role: 'group', 'aria-label': spec.title || '数据图表' });
+
+      // Grid lines + Y ticks
+      const ticks = 4;
+      for (let t = 0; t <= ticks; t++) {
+        const val = minV + ((maxV - minV) * t) / ticks;
+        const y = yOf(val);
+        svg.append(svgEl('line', { x1: pad.left, x2: W - pad.right, y1: y, y2: y, class: 'bui-gridline' }));
+        const txt = svgEl('text', { x: pad.left - 8, y: y + 4, 'text-anchor': 'end', class: 'bui-axis' });
+        txt.textContent = formatNumber(val, Math.abs(val) >= 100 ? 0 : 1);
+        svg.append(txt);
+      }
+
+      const n = labels.length;
+      const stepW = plotW / Math.max(1, spec.kind === 'bar' ? n : Math.max(1, n - 1));
+      const xOf = idx => spec.kind === 'bar'
+        ? pad.left + (idx + 0.5) * (plotW / n)
+        : (n === 1 ? pad.left + plotW / 2 : pad.left + idx * stepW);
+
+      // X axis labels (thin out automatically if many)
+      const stride = n > 10 ? Math.ceil(n / 7) : 1;
+      labels.forEach((lab, idx) => {
+        if (idx % stride !== 0 && idx !== n - 1) return;
+        const txt = svgEl('text', { x: xOf(idx), y: H - 7, 'text-anchor': 'middle', class: 'bui-axis' });
+        txt.textContent = lab.length > 10 ? lab.slice(0, 9) + '…' : lab;
+        svg.append(txt);
+      });
+
+      const guide = svgEl('line', { x1: 0, x2: 0, y1: pad.top, y2: pad.top + plotH, class: 'bui-guide' });
+      svg.append(guide);
+
+      const dotGroups = [];
+      if (spec.kind === 'bar') {
+        const groupW = Math.min(44, (plotW / n) * 0.7);
+        const barW = Math.max(6, groupW / visible.length - 2);
+        const zeroY = yOf(0);
+        visible.forEach(({ s, i }, vi) => {
+          const color = toneColor(s.tone || ['blue', 'ok', 'accent', 'alert', 'muted'][i % 5]);
+          s.values.forEach((v, idx) => {
+            const x = xOf(idx) - groupW / 2 + vi * (barW + 2);
+            const y = yOf(v);
+            const h = Math.max(2, Math.abs(zeroY - y));
+            svg.append(svgEl('rect', {
+              x, y: v >= 0 ? y : zeroY, width: barW, height: h, rx: 3, fill: color,
+              class: 'bui-bar', 'data-idx': idx,
+            }));
+          });
+        });
+      } else {
+        const defs = svgEl('defs');
+        svg.append(defs);
+        visible.forEach(({ s, i }) => {
+          const color = toneColor(s.tone || ['blue', 'ok', 'accent', 'alert', 'muted'][i % 5]);
+          const pts = s.values.map((v, idx) => [xOf(idx), yOf(v)]);
+          if (spec.kind === 'area') {
+            const gid = `bui-grad-${++uid}`;
+            const grad = svgEl('linearGradient', { id: gid, x1: '0', y1: '0', x2: '0', y2: '1' });
+            grad.append(
+              svgEl('stop', { offset: '0%', 'stop-color': color, 'stop-opacity': '0.22' }),
+              svgEl('stop', { offset: '100%', 'stop-color': color, 'stop-opacity': '0.01' }),
+            );
+            defs.append(grad);
+            const d = `M ${pts[0][0]} ${yOf(minV)} ` + pts.map(p => `L ${p[0]} ${p[1]}`).join(' ')
+              + ` L ${pts[pts.length - 1][0]} ${yOf(minV)} Z`;
+            svg.append(svgEl('path', { d, fill: `url(#${gid})` }));
+          }
+          const linePath = pts.map((p, k) => `${k ? 'L' : 'M'} ${p[0]} ${p[1]}`).join(' ');
+          svg.append(svgEl('path', { d: linePath, fill: 'none', stroke: color, 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+          const dots = pts.map(([x, y]) => {
+            const dot = svgEl('circle', { cx: x, cy: y, r: '3.2', fill: 'var(--bg)', stroke: color, 'stroke-width': '2', class: 'bui-dot' });
+            svg.append(dot);
+            return dot;
+          });
+          dotGroups.push(dots);
+        });
+      }
+
+      // Interactive hit columns (mouse + keyboard accessible)
+      const hitW = plotW / Math.max(1, n);
+      labels.forEach((lab, idx) => {
+        const hit = svgEl('rect', {
+          x: spec.kind === 'bar' ? pad.left + idx * hitW : Math.max(pad.left, xOf(idx) - hitW / 2),
+          y: pad.top, width: hitW, height: plotH, fill: 'transparent',
+          class: 'bui-hit', tabindex: '0', role: 'button',
+          'aria-label': `${lab} ` + visible.map(({ s }) => `${s.name} ${formatNumber(s.values[idx])}${unit}`).join(' '),
+        });
+        hit.addEventListener('mouseenter', () => selectIndex(idx));
+        hit.addEventListener('focus', () => selectIndex(idx));
+        hit.addEventListener('click', () => selectIndex(idx));
+        svg.append(hit);
+      });
+
+      selectIndex = idx => {
+        activeIndex = idx;
+        const x = xOf(idx);
+        guide.setAttribute('x1', x);
+        guide.setAttribute('x2', x);
+        dotGroups.forEach(dots => dots.forEach((d, k) => d.setAttribute('r', k === idx ? '5' : '2.8')));
+        svg.querySelectorAll('.bui-bar').forEach(bar => {
+          bar.classList.toggle('is-active', Number(bar.getAttribute('data-idx')) === idx);
+        });
+        setReadout(idx);
+      };
+
+      stage.append(svg);
+      selectIndex(Math.min(activeIndex, labels.length - 1));
+    }
+
+    drawSvg();
+  }
+
+  function renderMetrics(block) {
+    const grid = el('div', 'bui-metrics');
+    for (const item of block.items) {
+      const card = el('div', `bui-metric bui-tone--${item.tone || 'neutral'}`);
+      card.append(el('span', 'bui-metric__label', item.label));
+      const row = el('div', 'bui-metric__row');
+      row.append(el('strong', 'bui-metric__val', item.value));
+      if (item.delta) row.append(el('span', 'bui-metric__delta', item.delta));
+      card.append(row);
+      if (item.note) card.append(el('span', 'bui-metric__note', item.note));
+      grid.append(card);
+    }
+    return grid;
+  }
+
+  function renderControls(block) {
+    const section = el('section', 'bui-section bui-controls');
+    const state = {};
+    for (const inp of block.inputs) state[inp.id] = inp.value;
+
+    const top = el('div', 'bui-controls__grid');
+    const left = el('div', 'bui-controls__inputs');
+    const right = el('div', 'bui-controls__outputs');
+    top.append(left, right);
+    section.append(top);
+
+    let chartHost = null;
+    if (block.chart) {
+      chartHost = el('div', 'bui-controls__chart');
+      section.append(chartHost);
+    }
+
+    let draftBtn = null;
+    if (block.draft_template) {
+      const footer = el('div', 'bui-actions');
+      draftBtn = el('button', 'bui-btn', '将当前参数带入对话');
+      draftBtn.type = 'button';
+      footer.append(draftBtn);
+      section.append(footer);
+    }
+
+    const outNodes = block.outputs.map(out => {
+      const card = el('div', `bui-metric bui-tone--${out.tone || 'neutral'}`);
+      card.append(el('span', 'bui-metric__label', out.label));
+      const valEl = el('output', 'bui-metric__val');
+      card.append(valEl);
+      if (out.note) card.append(el('span', 'bui-metric__note', out.note));
+      right.append(card);
+      return { out, valEl };
+    });
+
+    function recompute() {
+      const formattedOuts = {};
+      outNodes.forEach(({ out, valEl }, idx) => {
+        const v = evalMath(out.expr, state);
+        const txt = formatNumber(v, out.decimals ?? 2);
+        valEl.value = txt + (out.unit ? ' ' + out.unit : '');
+        formattedOuts['out' + idx] = txt;
+      });
+      if (chartHost && block.chart) {
+        const ch = block.chart;
+        const labels = [];
+        const series = ch.series.map(s => ({ name: s.name, tone: s.tone, values: [] }));
+        for (let step = 1; step <= ch.steps; step++) {
+          labels.push(`${ch.label_prefix || ''}${step}${ch.label_suffix || ''}`);
+          const scope = { ...state, step };
+          ch.series.forEach((s, si) => {
+            const v = evalMath(s.expr, scope);
+            series[si].values.push(Number.isFinite(v) ? v : 0);
+          });
+        }
+        renderChart(chartHost, { title: ch.title, kind: ch.kind, labels, series, unit: ch.unit });
+      }
+      if (draftBtn && block.draft_template) {
+        const merged = { ...state, ...formattedOuts };
+        const filled = block.draft_template.replace(/\{\{(\w+)\}\}/g, (_, k) =>
+          Object.prototype.hasOwnProperty.call(merged, k) ? String(merged[k]) : '');
+        draftBtn.setAttribute('data-biscuit-draft', filled.slice(0, 1000));
+      }
+    }
+
+    for (const inp of block.inputs) {
+      const field = el('div', 'bui-field');
+      const id = `bui-ctl-${++uid}`;
+      const unit = inp.unit ? ' ' + inp.unit : '';
+      if (inp.kind === 'range') {
+        const row = el('div', 'bui-field__head');
+        const label = el('label', 'bui-field__label', inp.label);
+        label.htmlFor = id;
+        const val = el('span', 'bui-field__val', formatNumber(inp.value, 2) + unit);
+        row.append(label, val);
+        const range = el('input', 'bui-range');
+        range.id = id;
+        range.type = 'range';
+        range.min = String(inp.min);
+        range.max = String(inp.max);
+        range.step = String(inp.step);
+        range.value = String(inp.value);
+        range.oninput = () => {
+          state[inp.id] = Number(range.value);
+          val.textContent = formatNumber(state[inp.id], 2) + unit;
+          recompute();
+        };
+        field.append(row, range);
+      } else if (inp.kind === 'number') {
+        const row = el('div', 'bui-field__head');
+        const label = el('label', 'bui-field__label', inp.label + (inp.unit ? ` (${inp.unit})` : ''));
+        label.htmlFor = id;
+        row.append(label);
+        const num = el('input', 'bui-input');
+        num.id = id;
+        num.type = 'number';
+        num.min = String(inp.min);
+        num.max = String(inp.max);
+        num.step = String(inp.step);
+        num.value = String(inp.value);
+        num.oninput = () => {
+          const parsed = Number(num.value);
+          if (Number.isFinite(parsed)) {
+            state[inp.id] = Math.max(inp.min, Math.min(inp.max, parsed));
+            recompute();
+          }
+        };
+        field.append(row, num);
+      } else if (inp.kind === 'segment') {
+        field.append(el('span', 'bui-field__label', inp.label));
+        const seg = el('div', 'bui-seg');
+        seg.setAttribute('role', 'group');
+        seg.setAttribute('aria-label', inp.label);
+        const btns = inp.options.map(opt => {
+          const b = el('button', 'bui-seg__btn', opt.label);
+          b.type = 'button';
+          b.setAttribute('aria-pressed', String(opt.value === state[inp.id]));
+          b.onclick = () => {
+            state[inp.id] = opt.value;
+            btns.forEach((other, idx) => other.setAttribute('aria-pressed', String(inp.options[idx].value === opt.value)));
+            recompute();
+          };
+          seg.append(b);
+          return b;
+        });
+        field.append(seg);
+      } else if (inp.kind === 'toggle') {
+        const row = el('label', 'bui-toggle');
+        const cb = el('input');
+        cb.type = 'checkbox';
+        cb.checked = !!inp.value;
+        cb.onchange = () => { state[inp.id] = cb.checked ? 1 : 0; recompute(); };
+        row.append(cb, el('span', '', inp.label));
+        field.append(row);
+      }
+      left.append(field);
+    }
+
+    recompute();
+    return section;
+  }
+
+  function renderDiagram(block) {
+    const section = el('section', 'bui-section bui-diagram');
+    const nodes = block.nodes || [];
+    let activeIdx = 0;
+
+    const head = el('div', 'bui-diagram__head');
+    head.append(el('h3', 'bui-title', block.title || '分步结构图'));
+    const nav = el('div', 'bui-diagram__nav');
+    const counter = el('span', 'bui-diagram__step');
+    const prev = el('button', 'bui-btn bui-btn--sm', '上一步');
+    prev.type = 'button';
+    const next = el('button', 'bui-btn bui-btn--sm', '下一步');
+    next.type = 'button';
+    nav.append(counter, prev, next);
+    head.append(nav);
+    section.append(head);
+
+    const canvas = el('div', `bui-diagram__nodes bui-diagram--${block.layout || 'flow'}`);
+    const cards = nodes.map((node, idx) => {
+      const btn = el('button', 'bui-node');
+      btn.type = 'button';
+      if (node.badge) btn.append(el('span', 'bui-node__badge', node.badge));
+      btn.append(el('strong', 'bui-node__label', node.label));
+      btn.append(el('span', 'bui-node__sum', node.summary));
+      btn.onclick = () => select(idx);
+      canvas.append(btn);
+      if (idx < nodes.length - 1 && block.layout !== 'grid') {
+        const arrow = el('span', 'bui-node__arrow', block.layout === 'layers' ? '↓' : '→');
+        arrow.setAttribute('aria-hidden', 'true');
+        canvas.append(arrow);
+      }
+      return btn;
+    });
+    section.append(canvas);
+
+    const inspector = el('div', 'bui-inspector');
+    inspector.setAttribute('aria-live', 'polite');
+    section.append(inspector);
+
+    function select(idx) {
+      activeIdx = Math.max(0, Math.min(nodes.length - 1, idx));
+      const cur = nodes[activeIdx];
+      const linked = new Set(cur.next || []);
+      counter.textContent = `${activeIdx + 1} / ${nodes.length}`;
+      prev.disabled = activeIdx === 0;
+      next.disabled = activeIdx === nodes.length - 1;
+      cards.forEach((btn, i) => {
+        btn.setAttribute('aria-current', i === activeIdx ? 'step' : 'false');
+        btn.classList.toggle('is-linked', linked.has(nodes[i].id));
+      });
+      inspector.replaceChildren();
+      const top = el('div', 'bui-inspector__head');
+      if (cur.badge) top.append(el('span', 'bui-pill', cur.badge));
+      top.append(el('strong', '', cur.label));
+      inspector.append(top);
+      inspector.append(el('p', 'bui-inspector__body', cur.details || cur.summary));
+      if (cur.next?.length) {
+        const targets = cur.next.map(id => nodes.find(n => n.id === id)?.label).filter(Boolean);
+        if (targets.length) inspector.append(el('p', 'bui-note', '后续流向：' + targets.join(' · ')));
+      }
+      if (cur.draft) {
+        const actions = el('div', 'bui-actions');
+        const ask = el('button', 'bui-btn bui-btn--sm', '追问这一步');
+        ask.type = 'button';
+        ask.setAttribute('data-biscuit-draft', cur.draft);
+        actions.append(ask);
+        inspector.append(actions);
+      }
+    }
+
+    prev.onclick = () => select(activeIdx - 1);
+    next.onclick = () => select(activeIdx + 1);
+    select(0);
+    return section;
+  }
+
+  function renderCompare(block) {
+    const section = el('section', 'bui-section bui-compare');
+    let query = '';
+    let sortCol = -1;
+    let sortDir = 1;
+
+    if (block.filterable) {
+      const search = el('input', 'bui-input bui-compare__search');
+      search.type = 'search';
+      search.placeholder = '筛选对比项…';
+      search.setAttribute('aria-label', '筛选对比项');
+      search.oninput = () => { query = search.value.trim().toLowerCase(); drawRows(); };
+      section.append(search);
+    }
+
+    const wrap = el('div', 'bui-table-wrap');
+    const table = el('table', 'bui-table');
+    const thead = el('thead');
+    const hr = el('tr');
+    const hasAction = block.rows.some(r => r.draft);
+    const ths = block.columns.map((col, ci) => {
+      const th = el('th');
+      th.scope = 'col';
+      if (block.sortable) {
+        const btn = el('button', 'bui-th-btn', col);
+        btn.type = 'button';
+        const ind = el('span', 'bui-sort-ind', '');
+        btn.append(ind);
+        btn.onclick = () => {
+          if (sortCol === ci) sortDir = -sortDir;
+          else { sortCol = ci; sortDir = 1; }
+          ths.forEach((other, k) => {
+            other.th.setAttribute('aria-sort', k === sortCol ? (sortDir > 0 ? 'ascending' : 'descending') : 'none');
+            other.ind.textContent = k === sortCol ? (sortDir > 0 ? ' ↑' : ' ↓') : '';
+          });
+          drawRows();
+        };
+        th.setAttribute('aria-sort', 'none');
+        th.append(btn);
+        hr.append(th);
+        return { th, ind };
+      }
+      th.textContent = col;
+      hr.append(th);
+      return { th, ind: el('span') };
+    });
+    if (hasAction) {
+      const th = el('th');
+      th.scope = 'col';
+      th.textContent = '操作';
+      hr.append(th);
+    }
+    thead.append(hr);
+    const tbody = el('tbody');
+    table.append(thead, tbody);
+    wrap.append(table);
+    section.append(wrap);
+
+    function sortKey(text) {
+      const num = Number(String(text).replace(/[,¥$€£%]/g, '').match(/^-?\d+(?:\.\d+)?/)?.[0]);
+      return Number.isFinite(num) ? [0, num] : [1, String(text)];
+    }
+
+    function drawRows() {
+      tbody.replaceChildren();
+      let list = block.rows.filter(r => !query || r.cells.some(c => c.toLowerCase().includes(query)) || (r.badge || '').toLowerCase().includes(query));
+      if (sortCol >= 0) {
+        list = [...list].sort((a, b) => {
+          const ka = sortKey(a.cells[sortCol]);
+          const kb = sortKey(b.cells[sortCol]);
+          if (ka[0] !== kb[0]) return (ka[0] - kb[0]) * sortDir;
+          return (ka[1] > kb[1] ? 1 : ka[1] < kb[1] ? -1 : 0) * sortDir;
+        });
+      }
+      if (!list.length) {
+        const tr = el('tr');
+        const td = el('td', 'bui-empty', '没有匹配的对比项');
+        td.colSpan = block.columns.length + (hasAction ? 1 : 0);
+        tr.append(td);
+        tbody.append(tr);
+        return;
+      }
+      for (const r of list) {
+        const tr = el('tr', r.highlight ? 'is-highlight' : '');
+        r.cells.forEach((cell, idx) => {
+          const td = el('td');
+          td.append(el('span', '', cell));
+          if (idx === 0 && r.badge) td.append(el('span', 'bui-pill', r.badge));
+          tr.append(td);
+        });
+        if (hasAction) {
+          const td = el('td');
+          if (r.draft) {
+            const btn = el('button', 'bui-btn bui-btn--sm', '选用');
+            btn.type = 'button';
+            btn.setAttribute('data-biscuit-draft', r.draft);
+            td.append(btn);
+          }
+          tr.append(td);
+        }
+        tbody.append(tr);
+      }
+    }
+
+    drawRows();
+    return section;
+  }
+
+  function renderChecklist(block) {
+    const section = el('section', 'bui-section bui-checklist');
+    const items = block.items.map(item => ({ ...item }));
+    const head = el('div', 'bui-checklist__head');
+    const status = el('span', 'bui-note');
+    const bar = el('div', 'bui-progress');
+    const fill = el('div', 'bui-progress__fill');
+    bar.append(fill);
+    head.append(status, bar);
+    section.append(head);
+
+    const list = el('ul', 'bui-checklist__list');
+    let draftBtn = null;
+    function syncProgress() {
+      const done = items.filter(i => i.checked).length;
+      status.textContent = `已完成 ${done} / ${items.length}`;
+      fill.style.width = `${Math.round((done / Math.max(1, items.length)) * 100)}%`;
+      if (draftBtn) {
+        const todo = items.filter(i => !i.checked).map(i => i.label);
+        const prefix = block.draft_prefix || '请帮我继续推进以下未完成项：';
+        draftBtn.disabled = !todo.length;
+        draftBtn.setAttribute('data-biscuit-draft', (prefix + todo.join('；')).slice(0, 1000));
+      }
+    }
+    items.forEach(item => {
+      const li = el('li', 'bui-check');
+      const lab = el('label', 'bui-check__label');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.checked = !!item.checked;
+      const body = el('span', 'bui-check__body');
+      body.append(el('span', 'bui-check__text', item.label));
+      if (item.note) body.append(el('span', 'bui-check__note', item.note));
+      li.classList.toggle('is-done', cb.checked);
+      cb.onchange = () => { item.checked = cb.checked; li.classList.toggle('is-done', cb.checked); syncProgress(); };
+      lab.append(cb, body);
+      li.append(lab);
+      list.append(li);
+    });
+    section.append(list);
+
+    if (block.draft_prefix !== undefined) {
+      const actions = el('div', 'bui-actions');
+      draftBtn = el('button', 'bui-btn bui-btn--sm', '将未完成项带入对话');
+      draftBtn.type = 'button';
+      actions.append(draftBtn);
+      section.append(actions);
+    }
+    syncProgress();
+    return section;
+  }
+
+  function renderCallout(block) {
+    const box = el('div', `bui-callout bui-tone--${block.tone || 'neutral'}`);
+    if (block.title) box.append(el('strong', 'bui-callout__title', block.title));
+    box.append(el('p', 'bui-callout__text', block.text));
+    return box;
+  }
+
+  function renderActions(block) {
+    const row = el('div', 'bui-actions');
+    for (const item of block.items) {
+      const btn = el('button', 'bui-btn', item.label);
+      btn.type = 'button';
+      btn.setAttribute('data-biscuit-draft', item.draft);
+      row.append(btn);
+    }
+    return row;
+  }
+
+  // Expose BiscuitUI helpers for custom html/js widgets too.
+  window.BiscuitUI = Object.freeze({
+    evalMath, formatNumber,
+    chart: (target, spec) => renderChart(typeof target === 'string' ? document.querySelector(target) : target, spec),
+    diagram: (target, spec) => {
+      const host = typeof target === 'string' ? document.querySelector(target) : target;
+      if (host) { host.replaceChildren(renderDiagram(spec)); }
+    },
+  });
+
+  const style = document.createElement('style');
+  if (answer.css) {
+    style.textContent = answer.css;
+    document.head.append(style);
+  }
+
+  function showSummary() {
+    style.remove();
+    root.textContent = answer.summary;
+  }
+  window.addEventListener('error', event => { if (event instanceof ErrorEvent) showSummary(); });
+  window.addEventListener('unhandledrejection', showSummary);
+
+  if (Array.isArray(answer.blocks) && answer.blocks.length) {
+    const stack = el('div', 'bui-stack');
+    if (answer.subtitle) stack.append(el('p', 'bui-subtitle', answer.subtitle));
+    for (const block of answer.blocks) {
+      if (block.type === 'metrics') stack.append(renderMetrics(block));
+      else if (block.type === 'chart') {
+        const box = el('div');
+        renderChart(box, block);
+        stack.append(box);
+      } else if (block.type === 'controls') stack.append(renderControls(block));
+      else if (block.type === 'diagram') stack.append(renderDiagram(block));
+      else if (block.type === 'compare') stack.append(renderCompare(block));
+      else if (block.type === 'checklist') stack.append(renderChecklist(block));
+      else if (block.type === 'callout') stack.append(renderCallout(block));
+      else if (block.type === 'actions') stack.append(renderActions(block));
+    }
+    root.append(stack);
+  } else {
+    const fragment = document.createElement('template');
+    fragment.innerHTML = answer.html || '';
+    root.append(fragment.content);
+  }
+
+  let height;
+  const observer = new ResizeObserver(() => {
+    const next = Math.min(680, Math.max(48, Math.ceil(Math.max(root.scrollHeight, root.getBoundingClientRect().height))));
+    if (height === next) return;
+    height = next;
+    post({ type: 'biscuit-ui:resize', height });
+  });
+  observer.observe(root);
+
+  if (answer.js) {
+    const script = document.createElement('script');
+    script.textContent = answer.js;
+    document.body.append(script);
+    script.remove();
+  }
+}
+
+function sourceDocument(answer, theme, language, secret) {
+  const args = JSON.stringify([answer, theme, language, secret]).replace(/</g, '\\u003c');
+  return `<!doctype html><html><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="${widgetPolicy}">
+    <meta name="referrer" content="no-referrer">
+    <style>
+      :root { color-scheme: light; }
+      :root[data-theme="dark"] { color-scheme: dark; }
+      html, body { margin: 0; }
+      body { font: 14px/1.5 var(--font-sans, system-ui, sans-serif); color: var(--text); background: var(--bg); font-variant-numeric: tabular-nums; }
+      *, *::before, *::after { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent; }
+      ::-webkit-scrollbar { width: 4px; height: 4px; }
+      ::-webkit-scrollbar-track { background: transparent; }
+      ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted) 40%, transparent); border-radius: 999px; }
+      #widget { display: flow-root; padding: 15px 18px; overflow-wrap: anywhere; }
+      button, input, select, textarea { font: inherit; color: inherit; accent-color: var(--accent); }
+      :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+      .bui-stack { display: grid; gap: 14px; }
+      .bui-subtitle { margin: -2px 0 0; color: var(--muted); font-size: 13px; }
+      .bui-title { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
+      .bui-note { margin: 0; font-size: 12px; color: var(--muted); }
+      .bui-section { display: grid; gap: 10px; }
+      .bui-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; }
+      .bui-metric { display: grid; gap: 3px; padding: 10px 13px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); }
+      .bui-metric__label { font-size: 12px; color: var(--muted); }
+      .bui-metric__row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+      .bui-metric__val { font-size: 21px; line-height: 1.25; font-weight: 650; color: var(--text); }
+      .bui-metric__delta { font-size: 12px; font-weight: 550; color: var(--muted); }
+      .bui-metric__note { font-size: 11.5px; color: var(--muted); }
+      .bui-tone--ok .bui-metric__val, .bui-tone--ok .bui-metric__delta { color: var(--ok); }
+      .bui-tone--alert .bui-metric__val, .bui-tone--alert .bui-metric__delta { color: var(--alert); }
+      .bui-tone--blue .bui-metric__val, .bui-tone--blue .bui-metric__delta { color: var(--blue); }
+      .bui-controls__grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 14px 20px; align-items: start; }
+      .bui-controls__inputs { display: grid; gap: 12px; }
+      .bui-controls__outputs { display: grid; gap: 8px; }
+      .bui-controls__chart { padding-top: 6px; border-top: 1px solid var(--line); }
+      .bui-field { display: grid; gap: 6px; }
+      .bui-field__head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+      .bui-field__label { font-size: 13px; font-weight: 550; color: var(--text); }
+      .bui-field__val { font: 12.5px var(--font-mono); color: var(--soft); }
+      .bui-range { width: 100%; height: 22px; margin: 0; cursor: pointer; }
+      .bui-input { width: 100%; min-height: 32px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); }
+      .bui-input:focus { outline: none; border-color: var(--blue); }
+      .bui-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 9px; background: var(--raised); border: 1px solid var(--line); justify-self: start; }
+      .bui-seg__btn { min-height: 26px; padding: 2px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+      .bui-seg__btn[aria-pressed="true"] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08), inset 0 0 0 1px var(--line); }
+      .bui-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+      .bui-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font-size: 12.5px; font-weight: 500; cursor: pointer; }
+      .bui-btn:hover:enabled { background: var(--raised); border-color: var(--edge); }
+      .bui-btn:disabled { opacity: 0.45; cursor: default; }
+      .bui-btn--sm { min-height: 26px; padding: 2px 9px; font-size: 12px; }
+      .bui-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+      .bui-pill { display: inline-flex; align-items: center; padding: 1px 7px; margin-left: 6px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); color: var(--soft); font-size: 11px; font-weight: 550; }
+      .bui-chart__head { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+      .bui-readout { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 12px; color: var(--soft); }
+      .bui-readout__item { display: inline-flex; align-items: center; gap: 5px; }
+      .bui-legend { display: flex; flex-wrap: wrap; gap: 6px; }
+      .bui-legend__item { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--soft); font-size: 11.5px; cursor: pointer; }
+      .bui-legend__item[aria-pressed="false"] { opacity: 0.45; }
+      .bui-legend__dot { width: 7px; height: 7px; border-radius: 50%; flex: none; display: inline-block; }
+      .bui-chart__stage { width: 100%; }
+      .bui-svg { display: block; width: 100%; height: auto; max-height: 220px; }
+      .bui-svg--donut { max-height: 190px; }
+      .bui-gridline { stroke: var(--line); stroke-width: 1; }
+      .bui-guide { stroke: var(--edge); stroke-width: 1; stroke-dasharray: 3 3; }
+      .bui-axis { fill: var(--muted); font-size: 10.5px; font-family: var(--font-mono); }
+      .bui-bar { opacity: 0.85; transition: opacity 120ms ease; }
+      .bui-bar.is-active { opacity: 1; }
+      .bui-hit, .bui-slice { cursor: pointer; }
+      .bui-donut-val { fill: var(--text); font-size: 16px; font-weight: 650; }
+      .bui-donut-lab { fill: var(--muted); font-size: 11px; }
+      .bui-diagram__head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
+      .bui-diagram__nav { display: flex; align-items: center; gap: 6px; }
+      .bui-diagram__step { font: 12px var(--font-mono); color: var(--muted); margin-right: 4px; }
+      .bui-diagram__nodes { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; }
+      .bui-diagram--layers { flex-direction: column; }
+      .bui-diagram--grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+      .bui-node { flex: 1 1 128px; display: grid; gap: 3px; align-content: start; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); text-align: left; cursor: pointer; transition: border-color 120ms ease, background-color 120ms ease; }
+      .bui-node:hover { background: var(--raised); border-color: var(--edge); }
+      .bui-node[aria-current="step"] { background: var(--raised); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+      .bui-node.is-linked { border-color: var(--blue); }
+      .bui-node__badge { font: 10.5px var(--font-mono); color: var(--muted); }
+      .bui-node__label { font-size: 13px; font-weight: 600; color: var(--text); }
+      .bui-node__sum { font-size: 12px; color: var(--muted); line-height: 1.4; }
+      .bui-node__arrow { align-self: center; color: var(--muted); font-size: 13px; user-select: none; }
+      .bui-diagram--layers .bui-node__arrow { text-align: center; }
+      .bui-inspector { display: grid; gap: 6px; padding: 11px 13px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); }
+      .bui-inspector__head { display: flex; align-items: center; gap: 6px; }
+      .bui-inspector__head .bui-pill { margin-left: 0; }
+      .bui-inspector__body { margin: 0; font-size: 13px; line-height: 1.6; color: var(--soft); }
+      .bui-compare__search { max-width: 240px; }
+      .bui-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+      .bui-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      .bui-table th, .bui-table td { padding: 8px 11px; text-align: left; border-bottom: 1px solid var(--line); }
+      .bui-table tr:last-child td { border-bottom: 0; }
+      .bui-table th { background: var(--raised); color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+      .bui-th-btn { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+      .bui-th-btn:hover { color: var(--text); }
+      .bui-table tr.is-highlight td { background: color-mix(in srgb, var(--raised) 65%, var(--bg)); font-weight: 550; }
+      .bui-empty { text-align: center; color: var(--muted); padding: 16px; }
+      .bui-checklist__head { display: flex; align-items: center; gap: 10px; }
+      .bui-progress { flex: 1; height: 5px; border-radius: 999px; background: var(--raised); overflow: hidden; border: 1px solid var(--line); }
+      .bui-progress__fill { height: 100%; background: var(--accent); transition: width 160ms ease; }
+      .bui-checklist__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+      .bui-check { padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+      .bui-check.is-done { background: var(--raised); }
+      .bui-check.is-done .bui-check__text { text-decoration: line-through; color: var(--muted); }
+      .bui-check__label { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
+      .bui-check__label input { margin-top: 3px; flex: none; }
+      .bui-check__body { display: grid; gap: 2px; }
+      .bui-check__text { font-size: 13px; color: var(--text); }
+      .bui-check__note { font-size: 12px; color: var(--muted); }
+      .bui-callout { padding: 10px 13px; border-radius: 10px; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--edge); display: grid; gap: 3px; }
+      .bui-callout.bui-tone--ok { border-left-color: var(--ok); }
+      .bui-callout.bui-tone--alert { border-left-color: var(--alert); }
+      .bui-callout.bui-tone--blue { border-left-color: var(--blue); }
+      .bui-callout.bui-tone--accent { border-left-color: var(--accent); }
+      .bui-callout__title { font-size: 13px; font-weight: 600; color: var(--text); }
+      .bui-callout__text { margin: 0; font-size: 13px; line-height: 1.55; color: var(--soft); }
+      @media (max-width: 460px) { .bui-controls__grid { grid-template-columns: minmax(0, 1fr); } }
+    </style></head><body><div id="widget"></div>
+    <script>(${startWidget.toString()})(...${args})<\/script></body></html>`;
+}
+
+window.addEventListener('message', event => {
+  const message = event.data;
+  if (event.source === parent && parent === top) {
+    if (message?.type === 'biscuit-ui:init' && !child) {
+      theme = message.theme;
+      bootstrapSecret = crypto.randomUUID();
+      child = document.createElement('iframe');
+      child.title = message.answer.title;
+      child.setAttribute('sandbox', 'allow-scripts');
+      child.srcdoc = sourceDocument(message.answer, theme, message.language, bootstrapSecret);
+      // Chromium may commit a blocked navigation to an error document.
+      let loaded = false;
+      child.addEventListener('load', () => {
+        if (loaded) parent.postMessage({ type: 'biscuit-ui:fallback' }, '*');
+        loaded = true;
+      });
+      document.body.append(child);
+    } else if (message?.type === 'biscuit-ui:theme' && child) {
+      theme = message.theme;
+      port?.postMessage(theme);
+    }
+    return;
+  }
+  if (port || !child || event.source !== child.contentWindow || event.origin !== 'null'
+      || message?.type !== 'biscuit-ui:port' || message.secret !== bootstrapSecret || event.ports.length !== 1) return;
+  port = event.ports[0];
+  bootstrapSecret = null;
+  port.onmessage = ({ data }) => forward(data);
+  port.postMessage(theme);
+});
+
+function forward(message) {
+  if (message.type === 'biscuit-ui:resize' && Number.isFinite(message.height)) {
+    parent.postMessage({ type: message.type, height: Math.max(48, Math.min(680, Math.round(message.height))) }, '*');
+  } else if (message.type === 'biscuit-ui:draft' && typeof message.text === 'string' && message.text.length <= 1000) {
+    parent.postMessage({ type: message.type, text: message.text }, '*');
+  }
+}
+</script>
+</body>
+</html>

@@ -17,7 +17,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from . import (diagnostics, enabled, files, images, jobs as jobs_mod, memory, permissions, sandbox,
-               skills as skills_mod, todo)
+               skills as skills_mod, todo, visual_answer)
 
 
 # read_file 不给 limit 时最多读这么多行 原来是"整份读进来"，
@@ -31,6 +31,7 @@ SEARCH_MAX_CONTEXT = 10
 
 
 TOOL_SCHEMAS = [
+    visual_answer.SCHEMA,
     {
         "name": "bash",
         "description": (
@@ -1166,6 +1167,7 @@ class ToolResult:
     artifacts: list[str] = field(default_factory=list)
     modified_paths: list[str] = field(default_factory=list)
     source: str | None = None
+    visual: dict | None = None
 
 
 _TODO_MARK = {todo.DONE: "✓", todo.DOING: "▸", todo.PENDING: "·"}
@@ -1532,7 +1534,7 @@ class Toolbox:
 
     def _run_raw(self, name: str, args: dict) -> ToolResult:
         # Unknown tools and MCP (including self-declared read-only) may write.
-        if name in self.mcp.tools or name not in {"read_file", "list_files", "search", "code_map", "glob", "grep", "web_search", "web_fetch", "skill", "job"}:
+        if name in self.mcp.tools or name not in {"read_file", "list_files", "search", "code_map", "glob", "grep", "web_search", "web_fetch", "skill", "job", visual_answer.NAME}:
             callback = getattr(self, "on_mutation", None)
             if callback:
                 callback("git_read" if name == "git" and args.get("action") != "commit" else name)
@@ -1571,6 +1573,19 @@ class Toolbox:
             result = ToolResult(f"{type(exc).__name__}: {exc}", is_error=True)
             result.execution_unknown = True
             return result
+
+    def _tool_render_ui(self, args: dict) -> ToolResult:
+        if visual_answer.mode() == "off":
+            return ToolResult("视觉回答已关闭，请用文字回答。", is_error=True)
+        try:
+            answer = visual_answer.fallback(args)
+        except visual_answer.InvalidAnswer as exc:
+            return ToolResult(str(exc) + "，请用文字回答。", is_error=True)
+        try:
+            answer = visual_answer.validate(args)
+        except visual_answer.InvalidAnswer:
+            pass  # The independently validated plain-text answer is still useful.
+        return ToolResult(visual_answer.result_text(answer), summary=answer["summary"], visual=answer)
 
     def _tool_bash(self, args: dict) -> ToolResult:
         if os.name == 'nt' and args.get('background'):

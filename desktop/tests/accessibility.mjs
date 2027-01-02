@@ -9,6 +9,8 @@ try {
   await import('./first-use.mjs');
   await import('./studio.mjs');
   await import('./sidebar.mjs');
+  await import('./visual-answer.mjs');
+  await import('./evolve.mjs');
 } finally {
   await writeFile(new URL('accessibility.json', directory), JSON.stringify(results, null, 2) + '\n');
 }

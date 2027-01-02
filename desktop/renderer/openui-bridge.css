@@ -1,0 +1,169 @@
+/* Biscuit × OpenUI Theme Bridge
+ * Scopes OpenUI components cleanly inside the floating dialog without touching
+ * transparent window root or breaking Biscuit's editorial warm-paper/obsidian palette.
+ */
+.biscuit-openui-scope {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text);
+  width: 100%;
+  min-width: 0;
+}
+
+.biscuit-openui-scope * {
+  box-sizing: border-box;
+}
+
+.biscuit-openui-gen {
+  margin-top: 6px;
+  width: 100%;
+  overflow-x: auto;
+}
+
+.biscuit-openui-gen button {
+  font-size: 13px;
+}
+
+.biscuit-openui-alert {
+  margin-top: 6px;
+}
+
+.biscuit-inline-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* OpenUI Auto-Verifier Accordion Strip */
+.biscuit-av-openui {
+  margin-top: 10px;
+}
+
+.biscuit-av-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+
+.biscuit-av-headline {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 450;
+  color: var(--soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.biscuit-av-tiers {
+  display: grid;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.biscuit-av-tier {
+  display: grid;
+  gap: 4px;
+}
+
+.biscuit-av-tier__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.biscuit-av-tier__meta {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.biscuit-av-checks {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.biscuit-av-gaps {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--alert);
+}
+
+/* OpenUI Choice Cards for /theme, /mode, /style, /visual, /helper, /sandbox */
+.biscuit-openui-choices {
+  display: grid;
+  gap: 6px;
+}
+
+.biscuit-openui-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.biscuit-openui-choice:hover {
+  border-color: var(--edge);
+  background: var(--raised);
+}
+
+.biscuit-openui-choice[data-selected="1"] {
+  border-color: var(--text);
+  background: var(--raised);
+}
+
+.biscuit-openui-choice__body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.biscuit-openui-choice__body strong {
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+.biscuit-openui-choice__body small {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* Ensure OpenUI inputs expand nicely inside Biscuit form rows */
+.biscuit-openui-scope .rsi-form-row > div,
+.biscuit-openui-scope .rsi-form-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.biscuit-openui-scope .rsi-form-row button {
+  flex: none;
+}
+
+/* Ensure OpenUI Tabs + Accordion text maintains crisp contrast in dark mode */
+.biscuit-openui-scope [role="tab"] {
+  font-size: 13px;
+}

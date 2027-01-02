@@ -163,6 +163,8 @@ def save(workspace, agent, sid: str | None = None) -> None:
         "unknown_cost": getattr(agent, "cost", b.cost if b.priced else None) is None,
         "saved_at": time.time(),
     }
+    if visual_answers := getattr(agent, "compacted_visual_answers", None):
+        data["compacted_visual_answers"] = visual_answers
     store = getattr(agent, '_task_store', None)
     temporary_store = None
     try:

@@ -73,6 +73,12 @@ try {
   await expect(page.locator('#input')).toBeFocused();
   await expect(page.locator('.backend-error')).toHaveCount(0);
   await expect(page.locator('.files-panel')).toBeHidden();
+  await expect(page.locator('body')).toHaveAttribute('data-floating', '1');
+  const startBounds = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds());
+  expect(startBounds.width).toBe(744);
+  expect(startBounds.height).toBeGreaterThanOrEqual(124);
+  expect(startBounds.height).toBeLessThanOrEqual(148);
+  await resize(application, page, 1440, 920);
   await checkWelcome(application, page);
   await checkLayout(application, page, 'empty');
   const thinking = page.locator('#thinking-control');
@@ -169,10 +175,12 @@ try {
   await expect(page.locator('#desk-path')).toHaveAttribute('title', await fs.realpath(other));
   await expect(page.locator('.files-list').getByRole('button', { name: 'second.txt', exact: true })).toBeVisible();
   await expect(page.locator('.file-tabs')).toHaveCount(0);
-  if (!await page.locator('#nav-shelf').isVisible()) await page.locator('#side-toggle').click();
-  await expect(page.locator('#nav-shelf')).toBeVisible();
-  await page.locator('#nav-shelf').click();
-  await expect(page.locator('#shelf')).toBeVisible();
+  if (!await page.locator('#side-status').isVisible()) await page.locator('#side-toggle').click();
+  await expect(page.locator('#side-status')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(page.locator('#palette')).toBeVisible();
+  await page.locator('#palette').getByRole('option', { name: /\/models/ }).click();
+  await expect(page.locator('[data-icard-key="models"]')).toBeVisible();
   await checkModelForm(page);
   await checkAppearance(page);
   await expect(page.locator('#startup')).toHaveCount(0);
@@ -184,6 +192,8 @@ try {
   await resize(application, page, 1440, 920);
   await page.reload();
   await expect(page.locator('#startup')).toHaveCount(0);
+  expect(await page.locator('#conversation[inert]').count()).toBe(0);
+  if (!await page.locator('#side-status').isVisible()) await page.locator('#side-toggle').click();
   expect(await page.locator('[inert]').count()).toBe(0);
   expect(errors).toEqual([]);
   console.log('PASS: instant launch without startup splash, focus ready');

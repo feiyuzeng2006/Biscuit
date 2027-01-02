@@ -299,6 +299,7 @@ def enter_screen() -> None:
 # ---- 工具调用 ----
 
 _LABEL = {
+    "render_ui": "视觉回答",
     "bash": "Bash",
     "read_file": "Read",
     "write_file": "Write",
@@ -1387,11 +1388,13 @@ SLASH = {
     "/connect": "登录 ChatGPT 或连接编程套餐",
     "/style": "查看或切换回答风格",
     "/effort": "查看或切换推理强度（越高越肯想、也越贵）",
+    "/visual": "视觉回答（交互卡片）：auto / off",
     "/theme": "界面主题：default / swiss（国际现代主义）",
     "/mode": "切换权限模式：默认 / 自动 / 计划 / 只读",
     "/allow": "查看或添加权限规则",
     "/verify": "查看或设置改完自动跑的校验命令",
     "/review": "让一个没看过过程的模型给这次改动打分",
+    "/evolve": "自我进化（RSI）：技能反思、沙箱代码自改与离线评测闭环",
     "/cost": "按任务看最近的 token 和花费",
     "/memory": "查看 / 添加 / 删除这个目录的长期记忆",
     "/hooks": "看在哪些时机会跑哪些外部命令",

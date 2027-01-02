@@ -22,7 +22,8 @@ export async function checkWelcome(application, page) {
   const input = page.locator('#input');
   await mkdir('test-results', { recursive: true });
   await expect(page.locator('.files-panel')).toBeHidden();
-  await expect(page.locator('#hello .quiet-mark')).toBeVisible();
+  await expect(page.locator('#conversation')).toHaveAttribute('data-welcome', '');
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
   await expect(page.locator('.map-locations, .edge, .orbit')).toHaveCount(0);
   await expect(page.locator('#input')).toHaveCount(1);
   await page.evaluate(() => {
@@ -35,7 +36,6 @@ export async function checkWelcome(application, page) {
     };
   });
   try {
-    await expect(page.locator('#hello .quiet-mark')).toBeVisible();
     for (const [width, height] of [[1440, 920], [800, 560]]) {
       await resize(application, page, width, height);
       for (const theme of themes) {
@@ -44,18 +44,15 @@ export async function checkWelcome(application, page) {
         const g = await page.evaluate(() => {
           const box = document.querySelector('.composer__box').getBoundingClientRect();
           const area = conversation.getBoundingClientRect();
-          const mark = document.querySelector('#hello .quiet-mark').getBoundingClientRect();
-          return { height: box.height, bottomGap: area.bottom - box.bottom,
-            projectVisible: mark.top >= area.top && mark.bottom <= box.top && mark.width >= 60,
+          return { height: box.height,
+            centeredY: Math.abs((box.top + box.bottom) / 2 - (area.top + area.bottom) / 2) < area.height * 0.2,
             twoRows: inputEl.getBoundingClientRect().bottom <= document.querySelector('#send').getBoundingClientRect().top,
             dx: (box.left + box.right - area.left - area.right) / 2,
             outline: getComputedStyle(document.querySelector('.composer__box')).outlineStyle };
         });
         expect(g.height).toBeGreaterThanOrEqual(70);
         expect(g.height).toBeLessThanOrEqual(110);
-        expect(g.projectVisible && g.twoRows).toBe(true);
-        expect(g.bottomGap).toBeGreaterThanOrEqual(8);
-        expect(g.bottomGap).toBeLessThanOrEqual(36);
+        expect(g.centeredY && g.twoRows).toBe(true);
         expect(Math.abs(g.dx)).toBeLessThanOrEqual(1);
         expect(g.outline).toBe('none');
         await screenshot(page, `welcome-${theme}-${width}x${height}`);
@@ -80,16 +77,16 @@ export async function checkWelcome(application, page) {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
     await page.locator('#act-term').click();
     await expect(page.locator('#term')).toBeVisible();
-    await expect(page.locator('#hello .quiet-mark')).toBeHidden();
     await page.locator('#term-close').click();
-    await expect(page.locator('#hello .quiet-mark')).toBeVisible();
-    await page.evaluate(() => studio.update({ needDesk: true, status: { workspace: deskNow, ready:false } }));
-    await expect(page.locator('#hello').getByRole('button', { name: '选择文件夹' })).toBeVisible();
-    const connect = page.locator('#hello').getByRole('button', { name: '模型与订阅' });
-    await connect.click();
-    await expect(page.locator('#shelf')).toBeVisible();
-    await expect(page.getByRole('tab', {name:'模型与订阅'})).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#term')).toBeHidden();
+    await input.fill('/models');
+    await page.locator('#palette [role=option]').filter({ hasText: '/models' }).first().click();
+    await expect(page.locator('[data-icard-key="models"]')).toBeVisible();
+    await expect(page.locator('[data-icard-key="models"] .icard__title')).toHaveText('模型与接入');
+    await expect(page.locator('body')).toHaveAttribute('data-stage', 'stream');
     await page.keyboard.press('Escape');
+    await expect(page.locator('[data-icard-key="models"]')).toHaveCount(0);
+    await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
     await expect(input).toBeFocused();
   } finally {
     await page.evaluate(() => {
@@ -100,7 +97,7 @@ export async function checkWelcome(application, page) {
     });
     await resize(application, page, ...original);
   }
-  console.log('PASS: project navigator, docked two-row editor, explicit submission, draft insertion and terminal variants');
+  console.log('PASS: pure prompt dialog, upward stream extension, explicit submission, draft insertion and terminal variants');
 }
 
 export async function checkFilesAndTerminal(application, page) {
@@ -365,6 +362,12 @@ export async function checkExecution(application, page) {
       const results = [...document.querySelectorAll('.tool__note')].filter(note => note.textContent.startsWith('完成 '));
       return results.length === 4 && results.every(note => card.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING);
     })).toBe(true);
+    const command = page.locator('.trace-group').filter({hasText:'ls -lh exports/last-week/'});
+    await expect(command.locator('.tool__target')).toBeHidden();
+    await expect(command.locator('summary')).toHaveText('执行记录 · 1 项');
+    await expect(page.locator('.trace-group__label[data-error]')).toContainText('1 项失败');
+    await command.locator('summary').click();
+    await expect(command.locator('.tool__target')).toBeVisible();
     const detail = page.locator('.tool__detail').first();
     await page.locator('.tool__toggle').first().click();
     const lines = detail.locator('.tool__lines');

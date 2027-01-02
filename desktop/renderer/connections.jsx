@@ -263,7 +263,7 @@ export function Connections({ api, status, workspace, models, trusted, view }) {
     };
   }, [api, trusted]);
   useLayoutEffect(() => {
-    area.current?.closest('.shelf__pane')?.scrollTo(0, 0);
+    area.current?.closest('.shelf__pane, .cmd-sheet__pane')?.scrollTo(0, 0);
     if (controller.current?.login) cancel();
     setClient(null);
     setLaunch(null);

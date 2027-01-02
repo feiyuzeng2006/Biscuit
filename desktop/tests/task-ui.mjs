@@ -33,7 +33,7 @@ export async function checkTask({ page, tmp, shot, fixture }) {
   };
   await work(empty);
   await expect(page.locator('#model')).toHaveText('连接模型');
-  await expect(page.locator('.quiet-mark')).toBeVisible();
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
   await shot('empty');
   // An unrelated metered API must not have been auto-selected after removal.
   await page.locator('#model').click();
@@ -43,8 +43,8 @@ export async function checkTask({ page, tmp, shot, fixture }) {
   const trust = page.locator('.ask').filter({ hasText: '自动校验会在沙箱外执行' });
   await trust.getByRole('button', {name:'启用',exact:true}).click();
   await expect(trust).toHaveAttribute('data-state','answered');
-  await page.locator('#new-talk').click();
-  await expect(page.locator('.quiet-mark')).toBeVisible();
+  await page.keyboard.press('Control+n');
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
   await expect(page.locator('#model')).toHaveText('本地模型');
   const input = page.locator('#input');
   await input.fill('日程时长少算了第一项。修复 totalMinutes，确认空日程仍返回 0。');
@@ -105,16 +105,21 @@ export async function checkTask({ page, tmp, shot, fixture }) {
   await expect(page.locator('.activity-panel footer')).toContainText('校验通过');
   await shot('checks');
   await page.keyboard.press('Escape');
-  await page.locator('.tool .tool__target').filter({hasText:'src/duration.mjs'}).last().click();
+  const target = page.locator('.tool .tool__target').filter({hasText:'src/duration.mjs'}).last();
+  await expect(target).toBeHidden();
+  await page.locator('.trace-group').filter({hasText:'src/duration.mjs'}).last().locator('summary').click();
+  await target.click();
   await expect(page.locator('.preview-text code')).toContainText('slots.reduce');
   await shot('task-with-file');
   await page.getByRole('button', { name: '收起文件面板' }).click();
   await work(empty);
   await expect(page.locator('#desk-path')).toHaveText('新项目');
-  await expect(page.locator('.quiet-mark')).toBeVisible();
+  await expect(page.locator('body')).toHaveAttribute('data-stage', 'prompt');
   await expect(page.locator('.activity-link')).toHaveCount(0);
   await work(project);
-  await page.locator('#talks .talk__title').filter({hasText:/^日程时长/}).first().click();
+  await page.locator('#input').fill('/sessions');
+  await page.locator('#palette [role=option]').filter({ hasText: '/sessions' }).first().click();
+  await page.locator('[data-icard-key="sessions"] .icard__choice').filter({hasText:/日程时长/}).first().click();
   // The durable ledger deliberately treats a restored pass as historical.
   await expect(page.locator('.activity-link')).toContainText('结果已失效');
   for (const answer of ['拒绝', '同意一次']) {

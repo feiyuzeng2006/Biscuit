@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import datetime
 import json
 import os
@@ -29,9 +30,11 @@ from .taskstate import PersistenceError
 from . import todo as todo_mod
 from . import tools as tools_mod
 from . import verify as verify_mod
+from . import autoverify as autoverify_mod
 from .verification import Ledger
 from .providers import SUMMARY_PROMPT, ToolOutput, build_backend
 from .tools import TOOL_SCHEMAS, Toolbox
+from . import visual_answer
 from .trace import Trace
 
 SYSTEM_PROMPT = """你是 Biscuit，一个在真实终端工作区里工作的编程助手。你帮用户\
@@ -508,6 +511,7 @@ class Feiyu:
         # 这一轮存到哪一份会话里 由入口层（__main__ / serve）定：接着上次就沿用
         # 那一份的 id，从头开始就新起一个。存盘和「新对话」都看它
         self.session_id: str | None = uuid.uuid4().hex
+        self.compacted_visual_answers: list[dict] = []
         # 接口那边的余额 跟 self.cost（我们自己按你填的价格估的）不是一回事
         self.credits = None
         self.credits_note = ""
@@ -516,6 +520,10 @@ class Feiyu:
         # 这段对话是哪个机器人开的 跟 profile **共用人格那个位置**（见 _persona）
         self.bot: str = ""
         self.touched: list[str] = []      # 这次运行改过哪些文件，/review 要用
+        self._turn_touched: list[str] = []  # 本轮 _send() 改动的文件，触发内置锁死自动验证器
+        self.last_autoverify: dict | None = None
+        self._verify_judge_override = None  # 仅测试注入用
+        self._autoverify_decisions: dict[tuple[str, str, bytes], bool] = {}
         self.before: dict[str, str] = {}  # 它们被动之前长什么样，没有 git 时靠这个算 diff
         self.style = "default"
         # 连续调多少轮工具之后停下来问一句 出厂 MAX_ROUNDS，跑 benchmark 时调大：
@@ -584,6 +592,8 @@ class Feiyu:
         text += self._persona()
         if self.mode == "plan":
             text += PLAN_PROMPT
+        if visual_answer.mode() == "auto":
+            text += visual_answer.PROMPT
         live_mcp = {n: srv for n, srv in self.toolbox.mcp.servers.items()
                     if enabled.on("mcp", n)}
         if live_mcp:
@@ -630,6 +640,7 @@ class Feiyu:
         self._verify = find_verify(self.context_text)
         self._verify_project = True
         self._verify_decision = None
+        self._autoverify_decisions = {}
         self._baseline_done = False
         self.verified_ok = None
         self._apply_project_limits()
@@ -982,6 +993,7 @@ class Feiyu:
         # 读过的外部内容跟着历史一起没了，那道闸也该放下
         self.toolbox.outside = ""
         self.source_refs = []
+        self.compacted_visual_answers = []
         if self._task_store is not None:
             self._task_store.close()
         self._task_store = None
@@ -992,6 +1004,7 @@ class Feiyu:
         self.toolbox.execution.control = None
         self.task_id = uuid.uuid4().hex
         self._command_approvals = set()
+        self._autoverify_decisions = {}
         self.verifications = Ledger(emit=lambda kind, **data: events.owned_fact(self, kind, **data))
         self._code_task = False
         self._baseline = ""
@@ -1237,6 +1250,8 @@ class Feiyu:
                 self._external_unpriced = True
 
     def _execution_event(self, kind, **record):
+        if record.get('name') == visual_answer.NAME:
+            record.pop('args', None)  # Only the validated visual_answer event carries markup.
         self.trace.write(kind, **record)
         events.owned_fact(self, kind, **dict(record, operation_id=record.get('id'),
                                 source_kind='execution_evidence'))
@@ -1489,6 +1504,8 @@ class Feiyu:
         remaining = self.task_state.budget.get('deadline', 0) - time.time()
         deadline = time.monotonic() + max(0, remaining) if self.task_state.budget.get('deadline') else 0.0
         self._time_warned = False
+        self._turn_touched = []
+        av_round = 0
         nudged = False      # 清单没做完只提醒一次，提醒到底会转不出来
         retries = 0
         rescued = 0         # 上下文溢出救过几次：第一次瘦身，第二次摘要，再不行就放弃
@@ -1568,6 +1585,55 @@ class Feiyu:
                     print()
                     self.backend.add_user_message(todo_mod.nudge_text(left))
                     continue
+                if self._turn_touched:
+                    events.fact(
+                        "autoverify",
+                        state="running",
+                        locked=autoverify_mod.LOCKED,
+                        round=av_round + 1,
+                        max_rounds=autoverify_mod.MAX_REPAIR_ROUNDS,
+                        touched_count=len(self._turn_touched),
+                    )
+                    custom_cmd = self.verify if self._allow_verify() else ""
+                    report = autoverify_mod.run_full_verification(
+                        self.toolbox.root,
+                        user_goal=user_message,
+                        touched=list(self._turn_touched),
+                        diff_text=self.changes(),
+                        custom_verify_cmd=custom_cmd,
+                        custom_verify_verified=bool(custom_cmd and self.verified_ok is True),
+                        judge_ask=self._auto_verify_judge(),
+                        round_num=av_round + 1,
+                        authorize_cmd=self._authorize_autoverify_cmd,
+                        offline=bool(self.toolbox.outside and not tools_mod.trust_outside()),
+                    )
+                    self.last_autoverify = report
+                    self.trace.write(
+                        "autoverify",
+                        passed=report["passed"],
+                        status=report["status"],
+                        round=report["round"],
+                        headline=report["headline"],
+                        ms=report["elapsed_ms"],
+                    )
+                    if report["needs_repair"] and av_round < autoverify_mod.MAX_REPAIR_ROUNDS:
+                        av_round += 1
+                        events.fact("autoverify", state="repairing", **report)
+                        print(ui.warn(
+                            "自动验证未通过（第 %d/%d 轮）：%s — 正在自动修复"
+                            % (av_round, autoverify_mod.MAX_REPAIR_ROUNDS, report["headline"])
+                        ))
+                        print()
+                        self.backend.add_user_message(autoverify_mod.build_repair_prompt(report))
+                        continue
+                    final_state = report["status"]
+                    events.fact("autoverify", state=final_state, **report)
+                    if final_state == "passed":
+                        print(ui.notice("✓ 已验证 · " + report["headline"], topic="verification"))
+                    elif final_state == "unverified":
+                        print(ui.notice("◌ 未完整验证 · " + report["headline"], topic="verification"))
+                    else:
+                        print(ui.warn("⚠ 自动验证未完全通过 · " + report["headline"]))
                 self._fire("Stop", extra={"text": turn.text})
                 if self._code_task:
                     print(ui.notice(self.verification_summary(), topic="verification"))
@@ -1590,7 +1656,7 @@ class Feiyu:
                 self._note_jobs(outputs)
                 self._note_deadline(deadline, outputs)
                 claim_ids = {call.id for call in turn.tool_calls
-                             if call.name == 'task' or (call.name == 'web_fetch' and
+                             if call.name in {'task', visual_answer.NAME} or (call.name == 'web_fetch' and
                                  isinstance(call.input, dict) and call.input.get('prompt'))}
                 for output in outputs:
                     source = 'assistant_claim' if output.id in claim_ids else 'external_data'
@@ -1704,6 +1770,7 @@ class Feiyu:
         # **读没读过外部内容要跟着历史回来** —— 藏在那份网页里的话还在历史里，
         # 切回这段对话、或者 --resume 之后闸要照旧落着
         self.toolbox.outside = str(data.get("outside") or "")
+        self.compacted_visual_answers = visual_answer.restore_compacted(data.get("compacted_visual_answers"))
         b = self.backend
         try:
             messages = history_switch.adapt(data["messages"], data.get("history_route"),
@@ -1794,6 +1861,8 @@ class Feiyu:
         except compaction.UnsafeCompaction:
             return ""
         staged.tokens_context = 0
+        archived = self.compacted_visual_answers + [row["visual"] for row in visual_answer.history_rows(original)
+                                                   if "visual" in row]
         control.check()
         # Keep a durable original before candidate save: atomic_json may fail
         # on directory fsync *after* replacing the destination.
@@ -1807,6 +1876,7 @@ class Feiyu:
             os.link(path, rollback)
             view = copy.copy(self)
             view.backend = staged
+            view.compacted_visual_answers = archived
             control.check()
             try:
                 session.save(self.toolbox.root, view, self.session_id)
@@ -1829,6 +1899,7 @@ class Feiyu:
                     pass  # Derived backup cleanup cannot undo accepted persistence.
         # Successful candidate persistence is the acceptance ordering point.
         self.backend.__dict__.update(staged.__dict__)
+        self.compacted_visual_answers = archived
         self._pending = 0
         self._forget_history()
         return summary
@@ -1861,6 +1932,85 @@ class Feiyu:
                 fromfile=path + "（改动前）", tofile=path + "（改动后）"))
             parts.append(diff or "===== %s =====\n（内容没变）" % path)
         return "\n\n".join(parts)[:REVIEW_MAX_CHARS]
+
+    def _authorize_autoverify_cmd(self, spec: dict) -> tuple[bool, str]:
+        """Enforce mode, permissions, project source trust, and egress gates for autoverify commands."""
+        from types import SimpleNamespace
+        command = str(spec.get("command") or "").strip()
+        kind = str(spec.get("kind") or "")
+        source = str(spec.get("source") or "autoverify")
+        if not command:
+            return False, "校验命令为空"
+        if self.mode in ("plan", "readonly"):
+            return False, "当前模式不允许执行自动校验命令"
+        call = SimpleNamespace(name="bash", input={"command": command}, id="autoverify", error="")
+        ruling = permissions.verdict("bash", call.input)
+        if ruling == "deny":
+            return False, "被权限规则拒绝"
+        if kind == "syntax_tool":
+            return True, ""
+        if kind == "custom_verify":
+            if not self._allow_verify():
+                return False, "项目 verify 来源尚未获准"
+            egress = self._egress(call)
+            explicit = not self._verify_project
+            key = ("verify:", command, str(self.toolbox.root))
+            approved = getattr(self, "_command_approvals", set())
+            if egress or (ruling != "allow" and self.mode != "auto" and key not in approved and not explicit):
+                answer = self.approve("bash", dict(call.input, cwd=str(self.toolbox.root), source="verify:")) if self.approve else "no"
+                if answer not in ("yes", "always", "remember"):
+                    return False, egress or "用户拒绝自动校验命令"
+                if not egress and answer in ("always", "remember"):
+                    approved.add(key)
+                    self._command_approvals = approved
+            return True, ""
+        # Auto-discovered project scripts and executable checks require project source trust
+        # (never bypassed by auto mode) plus command permission/egress boundaries.
+        source_path = str(spec.get("source_path") or source)
+        source_text = str(spec.get("source_text") or "")
+        decision_key = (source_path, command, hashlib.sha256(source_text.encode("utf-8")).digest())
+        if decision_key not in self._autoverify_decisions:
+            self._autoverify_decisions[decision_key] = hooks_mod.allow_autoverify(
+                self.toolbox.root, source_path, source_text, command, self.approve_verify
+            )
+        if not self._autoverify_decisions[decision_key]:
+            return False, f"项目自动发现校验未获授权（{source}：{command}）"
+        egress = self._egress(call)
+        key = (f"autoverify:{source}", command, str(self.toolbox.root))
+        approved = getattr(self, "_command_approvals", set())
+        if egress or (ruling != "allow" and self.mode != "auto" and key not in approved):
+            answer = self.approve("bash", dict(call.input, cwd=str(self.toolbox.root), source=f"autoverify:{source}")) if self.approve else "no"
+            if answer not in ("yes", "always", "remember"):
+                return False, egress or "用户拒绝自动校验命令"
+            if not egress and answer in ("always", "remember"):
+                approved.add(key)
+                self._command_approvals = approved
+        return True, ""
+
+    def _auto_verify_judge(self):
+        """为 Tier 3 构造独立的零历史、零工具盲审回调；离线测试桩自动降级跳过。"""
+        if self._verify_judge_override is not None:
+            return self._verify_judge_override
+        if self.backend is None:
+            return None
+        entry = self._helper_entry()
+        if entry is None:
+            return None
+        if str(entry.get("key") or "").startswith("synthetic"):
+            return None
+
+        def _ask(prompt: str) -> str:
+            judge = build_backend(entry, system=autoverify_mod.TIER3_SYSTEM_PROMPT, tools=[])
+            try:
+                return (self._model_call(judge, "ask", prompt, max_tokens=1600) or "").strip()
+            finally:
+                self._account_external(dict(
+                    tokens=getattr(judge, "tokens_total", 0),
+                    cost=getattr(judge, "cost", 0.0),
+                    priced=getattr(judge, "priced", False),
+                ))
+
+        return _ask
 
     def review(self, task: str) -> str:
         """开一个只看产出的模型给这次改动打分
@@ -2296,7 +2446,9 @@ class Feiyu:
     def _run_serial(self, calls, outputs: list[ToolOutput], allow_all=False):
         changed = None
         for call in calls:
-            print(ui.tool_call(call.name, call.input, cid=call.id), flush=True)
+            presenting = call.name == visual_answer.NAME
+            if not presenting:
+                print(ui.tool_call(call.name, call.input, cid=call.id), flush=True)
             prior_egress = self._egress(call)
             ok, always, label, reason = self.toolbox.execution.prepare(
                 call, self._gate, self._pre_tool, allow_all)
@@ -2318,13 +2470,18 @@ class Feiyu:
                 continue
             began = time.monotonic()
             result = self.toolbox.execution.dispatch(call, self.toolbox.run)
-            self._record_tool_source(call, result)
+            if not presenting:
+                self._record_tool_source(call, result)
             self._note_outside(call, result)
             summary = result.summary or result.content.splitlines()[0][:80]
             # 确认前已经把 diff 画过一遍，结果里再画就是同一段出现两次
             detail = [] if call.id in self._previewed and not result.is_error else result.detail
-            print(ui.tool_result(summary, detail, is_error=result.is_error,
-                                 shows=result.shows, cid=call.id))
+            if result.visual is not None:
+                events.emit("visual_answer", id=call.id, answer=result.visual)
+                print(result.visual["summary"], flush=True)
+            else:
+                print(ui.tool_result(summary, detail, is_error=result.is_error,
+                                     shows=result.shows, cid=call.id))
             print()
             self.trace.write("tool", name=call.name, args=call.input,
                              ok=not result.is_error, summary=summary,
@@ -2332,11 +2489,16 @@ class Feiyu:
             if call.name == "remember" and not result.is_error:
                 # 它写的东西会进以后每一次系统提示，日志里必须留底
                 self.trace.write("remember", fact=call.input.get("fact"))
-            if not result.is_error and call.name in VERIFY_AFTER:
-                changed = (call.name, permissions.subject(call.name, call.input))
-                self._remember_touched(call)
+            if call.name in VERIFY_AFTER:
+                if not result.is_error:
+                    changed = (call.name, permissions.subject(call.name, call.input))
+                    self._remember_touched(call)
+                else:
+                    p = call.input.get("path")
+                    if p and (self.toolbox.root / p).is_file() and p not in self._turn_touched:
+                        self._turn_touched.append(p)
             content = result.content
-            if self._baseline:
+            if self._baseline and not presenting:
                 # 动手之前那张现场照片挂在**第一次写文件**的结果上，挂完就清掉。
                 # 挂在这儿而不是另起一条 user 消息：两种后端的消息结构不通用，
                 # tool_result 是唯一两边都能安全追加内容的地方（跟 verify 失败同理）
@@ -2462,10 +2624,13 @@ class Feiyu:
                            for r in blocked))
 
     def _remember_touched(self, call) -> None:
-        """记下改过哪些文件 /review 拿它当"最终产出"的清单 """
+        """记下改过哪些文件 /review 与内置自动验证器拿它当"最终产出"的清单 """
         path = call.input.get("path")
-        if path and path not in self.touched:
-            self.touched.append(path)
+        if path:
+            if path not in self.touched:
+                self.touched.append(path)
+            if path not in self._turn_touched:
+                self._turn_touched.append(path)
 
     def _reproduce_first(self) -> None:
         """动手改第一个文件之前，先跑一遍 `verify:` 看**现在**什么是坏的

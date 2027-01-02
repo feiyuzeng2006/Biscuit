@@ -68,13 +68,17 @@ function readPendingOrder() {
 }
 
 function PassReveal({ pass, dismiss, start }) {
-  const dialog = useRef(null);
+  const panel = useRef(null);
+  const cardBtn = useRef(null);
   const flipper = useRef(null);
   const [copied, setCopied] = useState('');
   const [flipped, setFlipped] = useState(false);
   const tier = passTiers.find(row => row.plan_key === pass.plan_key);
   const amount = '$' + Number(pass.limit_usd ?? tier?.limit_usd ?? 0).toFixed(2);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  useLayoutEffect(() => {
+    cardBtn.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, []);
 
   function flip() {
     // Release the entrance animation before the transition, even on an early first click.
@@ -83,9 +87,15 @@ function PassReveal({ pass, dismiss, start }) {
     setFlipped(value => !value);
   }
 
-  return <dialog ref={dialog} className="pass-reveal" aria-label="Biscuit Pass 已领取"
-    onClose={dismiss} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}>
-    <button type="button" className="pass-card" data-tier={tier?.plan_key ?? 'starter'}
+  return <section ref={panel} className="pass-reveal--inline" aria-label="Biscuit Pass 已领取"
+    onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
+      }
+    }}>
+    <button ref={cardBtn} type="button" className="pass-card" data-tier={tier?.plan_key ?? 'starter'}
       aria-description="点击翻转卡片" aria-pressed={flipped} onClick={flip}>
       <span ref={flipper} className="pass-card__turn is-entering" data-flipped={flipped}
         onAnimationEnd={event => {
@@ -111,11 +121,11 @@ function PassReveal({ pass, dismiss, start }) {
         try { await navigator.clipboard.writeText(pass.token); setCopied('已复制'); }
         catch { setCopied('复制失败，请重试'); }
       }}>{copied || '复制备份兑换码'}</button>
-      <button type="button" className="primary" onClick={() => { dialog.current.close(); start(); }}>
+      <button type="button" className="primary" onClick={() => { start(); }}>
         {pass.active ? '开始使用' : '关闭'}
       </button>
     </div>
-  </dialog>;
+  </section>;
 }
 
 function rememberGateway(base) {

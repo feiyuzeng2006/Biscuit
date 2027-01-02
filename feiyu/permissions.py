@@ -23,6 +23,7 @@ STORE = os.path.join(_DIR, "permissions.json")
 
 # 规则里的工具名用界面上显示的那套
 RULE_NAME = {
+    "render_ui": "Visual",
     "bash": "Bash",
     "read_file": "Read",
     "write_file": "Write",
